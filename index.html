@@ -243,14 +243,14 @@
       <textarea id="urlsInput" placeholder="https://example.com&#10;https://example.com/about"></textarea>
 
       <details class="options">
-        <summary>More Options (ফরম্যাট, ক্লিন মোড ও ZIP নাম)</summary>
+        <summary>More Options (Collection Mode, Backend URL ও ZIP নাম)</summary>
         <div class="opt-grid">
           <div>
-            <label for="modeSelect">কন্টেন্ট মোড:</label>
+            <label for="modeSelect">HTML সংগ্রহের মোড:</label>
             <select id="modeSelect">
-              <option value="raw">Raw HTML (সম্পূর্ণ সোর্স কোড)</option>
-              <option value="clean">Clean HTML (Script/Style বাদে হালকা)</option>
-              <option value="text">Plain Text (শুধু মূল লেখা - Claude-এর জন্য সেরা)</option>
+              <option value="both" selected>Both — Original + Rendered (Recommended)</option>
+              <option value="original">শুধু Original HTML</option>
+              <option value="rendered">শুধু Rendered HTML</option>
             </select>
           </div>
           <div>
@@ -265,17 +265,19 @@
             <input type="text" id="zipNameInput" value="collected_html_pages" placeholder="collected_html_pages" />
           </div>
           <div>
-            <label for="proxySelect">প্রাথমিক প্রক্সি (ব্যর্থ হলে অটো-ফলব্যাক):</label>
-            <select id="proxySelect">
-              <option value="auto">Auto (AllOrigins -> CodeTabs)</option>
-              <option value="codetabs">CodeTabs আগে চেষ্টা করুন</option>
-            </select>
+            <label for="apiBaseInput">Backend API URL</label>
+            <input type="text" id="apiBaseInput" placeholder="https://your-backend.example.com" />
+            <small style="display:block;color:var(--muted);margin-top:5px;line-height:1.4;">Frontend ও Backend একই সার্ভারে থাকলে খালি রাখুন। আলাদা Hosting হলে Backend URL দিন।</small>
+          </div>
+          <div>
+            <label for="apiTokenInput">Backend Access Token (যদি সেট করা থাকে)</label>
+            <input type="password" id="apiTokenInput" autocomplete="off" placeholder="Backend token" />
           </div>
         </div>
       </details>
 
       <div class="actions">
-        <button id="fetchBtn" type="button" class="btn-primary">HTML এনে ZIP বানান</button>
+        <button id="fetchBtn" type="button" class="btn-primary">HTML সংগ্রহ করে ZIP বানান</button>
         <button id="shareAllBtn" type="button" class="btn-secondary" disabled>সব ফাইল Share করুন</button>
         <button id="shareZipBtn" type="button" class="btn-secondary" disabled>ZIP Share করুন</button>
         <button id="clearBtn" type="button" class="btn-secondary">Clear</button>
@@ -313,30 +315,26 @@
   </div>
 
   <script>
-    const STORAGE_KEY = "html_collector_saved_urls_v3";
-
+    const STORAGE_KEY = "html_collector_saved_urls_v4";
     const urlsInput = document.getElementById("urlsInput");
     const modeSelect = document.getElementById("modeSelect");
     const extSelect = document.getElementById("extSelect");
     const zipNameInput = document.getElementById("zipNameInput");
-    const proxySelect = document.getElementById("proxySelect");
-
+    const apiBaseInput = document.getElementById("apiBaseInput");
+    const apiTokenInput = document.getElementById("apiTokenInput");
     const fetchBtn = document.getElementById("fetchBtn");
     const shareAllBtn = document.getElementById("shareAllBtn");
     const shareZipBtn = document.getElementById("shareZipBtn");
     const clearBtn = document.getElementById("clearBtn");
-
     const statusText = document.getElementById("statusText");
     const summaryBar = document.getElementById("summaryBar");
     const sumSuccess = document.getElementById("sumSuccess");
     const sumFailed = document.getElementById("sumFailed");
     const sumSize = document.getElementById("sumSize");
-
     const failedSection = document.getElementById("failedSection");
     const failedListText = document.getElementById("failedListText");
     const retryFailedBtn = document.getElementById("retryFailedBtn");
     const copyFailedBtn = document.getElementById("copyFailedBtn");
-
     const fileListEl = document.getElementById("fileList");
     const logBox = document.getElementById("logBox");
 
@@ -344,364 +342,203 @@
     let failedUrls = [];
     let latestZipBlob = null;
     let logClearedOnce = false;
-
     const savedUrls = localStorage.getItem(STORAGE_KEY);
-    if (savedUrls) {
-      urlsInput.value = savedUrls;
-    }
+    if (savedUrls) urlsInput.value = savedUrls;
 
-    urlsInput.addEventListener("input", () => {
-      localStorage.setItem(STORAGE_KEY, urlsInput.value);
-    });
+    urlsInput.addEventListener("input", () => localStorage.setItem(STORAGE_KEY, urlsInput.value));
+    apiBaseInput.value = localStorage.getItem("html_collector_api_base") || "";
+    apiBaseInput.addEventListener("change", () => localStorage.setItem("html_collector_api_base", apiBaseInput.value.trim()));
+    apiTokenInput.value = sessionStorage.getItem("html_collector_api_token") || "";
+    apiTokenInput.addEventListener("change", () => sessionStorage.setItem("html_collector_api_token", apiTokenInput.value.trim()));
 
-    function resetLog() {
-      logBox.textContent = "";
-      logClearedOnce = true;
-    }
-
+    function resetLog() { logBox.textContent = ""; logClearedOnce = true; }
     function addLog(msg, type = "") {
-      if (!logClearedOnce) {
-        logBox.textContent = "";
-        logClearedOnce = true;
-      }
-      const time = new Date().toLocaleTimeString();
+      if (!logClearedOnce) resetLog();
       const line = document.createElement("div");
       if (type) line.className = type;
-      line.textContent = "[" + time + "] " + msg;
+      line.textContent = "[" + new Date().toLocaleTimeString() + "] " + msg;
       logBox.appendChild(line);
       logBox.scrollTop = logBox.scrollHeight;
     }
-
     function formatBytes(bytes) {
       if (bytes < 1024) return bytes + " B";
       if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
       return (bytes / (1024 * 1024)).toFixed(2) + " MB";
     }
-
     function sanitizeZipName(raw) {
-      const clean = (raw || "").trim().replace(/[^a-zA-Z0-9-_]/g, "_");
-      return (clean || "collected_html_pages") + ".zip";
+      return ((raw || "").trim().replace(/[^a-zA-Z0-9-_]/g, "_") || "collected_html_pages") + ".zip";
     }
-
     function buildBaseName(rawUrl, index) {
       try {
         const u = new URL(rawUrl);
-        const slug = u.pathname
-          .replace(/[^a-zA-Z0-9-_]/g, "_")
-          .replace(/^_+|_+$/g, "")
-          .slice(0, 40);
+        const slug = u.pathname.replace(/[^a-zA-Z0-9-_]/g, "_").replace(/^_+|_+$/g, "").slice(0, 40);
         return u.hostname + "_" + (slug || "page") + "_" + (index + 1);
-      } catch (e) {
-        return "page_" + (index + 1);
+      } catch { return "page_" + (index + 1); }
+    }
+    function getApiBase() {
+      return apiBaseInput.value.trim().replace(/\/+$/, "");
+    }
+    async function collectFromBackend(urls) {
+      const endpoint = getApiBase() + "/api/collect";
+      addLog("Playwright Backend-এ Request পাঠানো হচ্ছে: " + endpoint);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 180000);
+      try {
+        const response = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(apiTokenInput.value.trim() ? { "x-api-token": apiTokenInput.value.trim() } : {})
+          },
+          body: JSON.stringify({ urls }),
+          signal: controller.signal
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || "Backend HTTP " + response.status);
+        if (!Array.isArray(data.results)) throw new Error("Backend-এর Response format সঠিক নয়।");
+        return data.results;
+      } finally { clearTimeout(timer); }
+    }
+    function pageFilesForMode(page, mode) {
+      const files = {};
+      if (mode === "both" || mode === "original") files["original.html"] = page.originalHtml || "";
+      if (mode === "both" || mode === "rendered") files["rendered.html"] = page.renderedHtml || "";
+      files["assets.json"] = JSON.stringify({
+        sourceUrl: page.sourceUrl,
+        finalUrl: page.finalUrl,
+        title: page.title,
+        status: page.status,
+        contentType: page.contentType,
+        assets: page.assets || [],
+        pageInfo: page.pageInfo || {},
+        blockedRequests: page.blockedRequests || [],
+        navigationWarning: page.navigationWarning || null
+      }, null, 2);
+      return files;
+    }
+    function makePageShareFiles(page) {
+      const files = [];
+      const mode = modeSelect.value;
+      const payload = pageFilesForMode(page, mode);
+      for (const [name, content] of Object.entries(payload)) {
+        files.push(new File([content], page.baseName + "_" + name, {
+          type: name.endsWith(".json") ? "application/json" : "text/html"
+        }));
       }
+      return files;
     }
-
-    function processContent(rawHtml, mode) {
-      if (mode === "raw") return rawHtml;
-
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(rawHtml, "text/html");
-      doc.querySelectorAll("script, style, noscript, iframe, svg").forEach((el) => el.remove());
-
-      if (mode === "clean") {
-        return "<!DOCTYPE html>\n" + doc.documentElement.outerHTML;
-      }
-
-      const title = doc.title ? "Title: " + doc.title + "\n\n" : "";
-      const bodyText = (doc.body ? doc.body.innerText : doc.documentElement.innerText || "")
-        .replace(/\n{3,}/g, "\n\n")
-        .trim();
-      return title + bodyText;
-    }
-
-    async function fetchWithFallback(targetUrl, preference) {
-      const encoded = encodeURIComponent(targetUrl);
-      const allOrigins = {
-        name: "AllOrigins",
-        url: "https://api.allorigins.win/raw?url=" + encoded
-      };
-      const codeTabs = {
-        name: "CodeTabs",
-        url: "https://api.codetabs.com/v1/proxy?quest=" + encoded
-      };
-      const corsProxy = {
-        name: "Corsproxy.io",
-        url: "https://corsproxy.io/?url=" + encoded
-      };
-
-      const providers = preference === "codetabs"
-        ? [codeTabs, allOrigins, corsProxy]
-        : [allOrigins, codeTabs, corsProxy];
-
-      let lastErr = null;
-
-      for (const provider of providers) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 20000);
-
-        try {
-          addLog(provider.name + " দিয়ে চেষ্টা করা হচ্ছে...");
-          const response = await fetch(provider.url, {
-            method: "GET",
-            signal: controller.signal,
-            cache: "no-store"
-          });
-
-          if (!response.ok) {
-            throw new Error(provider.name + " HTTP " + response.status);
-          }
-
-          const content = await response.text();
-          if (!content || content.trim().length < 20) {
-            throw new Error(provider.name + " খালি রেসপন্স দিয়েছে");
-          }
-
-          // Some proxy services return JSON error messages with HTTP 200.
-          const trimmed = content.trim();
-          if (
-            (trimmed.startsWith("{") && /"error"\\s*:|"message"\\s*:/i.test(trimmed)) ||
-            /access denied|rate limit exceeded|cloudflare.*blocked/i.test(trimmed.slice(0, 1200))
-          ) {
-            throw new Error(provider.name + " টার্গেট পেজের বদলে error/block page দিয়েছে");
-          }
-
-          return { html: content, proxyUsed: provider.name };
-        } catch (error) {
-          lastErr = error;
-          const reason = error.name === "AbortError" ? "Timeout (20s)" : error.message;
-          addLog("প্রক্সি ব্যর্থ (" + provider.name + "): " + reason, "err");
-        } finally {
-          clearTimeout(timer);
-        }
-      }
-
-      throw lastErr || new Error("সব প্রক্সি ব্যর্থ হয়েছে");
-    }
-
-    function makeShareFile(page, ext) {
-      const mime = ext === "html" ? "text/html" : "text/plain";
-      return new File([page.processed], page.baseName + "." + ext, { type: mime });
-    }
-
     async function shareFiles(files, titleText) {
-      if (!files || !files.length) {
-        addLog("শেয়ার করার মতো কোনো ফাইল নেই।", "err");
-        return;
-      }
-
+      if (!files.length) return addLog("শেয়ার করার মতো কোনো ফাইল নেই।", "err");
       if (navigator.canShare && navigator.canShare({ files })) {
         try {
-          await navigator.share({
-            files,
-            title: titleText,
-            text: "Collected pages for Claude"
-          });
-          addLog("Share মেনু সফলভাবে সম্পন্ন হয়েছে। Claude বেছে নিয়ে যুক্ত করুন।", "ok");
+          await navigator.share({ files, title: titleText, text: "Website source and rendered HTML for Claude" });
+          addLog("Share Sheet খোলা হয়েছে। Claude নির্বাচন করে ফাইল যুক্ত করুন।", "ok");
         } catch (err) {
-          if (err.name !== "AbortError") {
-            addLog("সরাসরি Share ব্যর্থ: " + err.message + " — ফাইল ডাউনলোড হয়েছে, সেখান থেকে Claude-এ আপলোড করুন।", "err");
-          }
+          if (err.name !== "AbortError") addLog("Share ব্যর্থ: " + err.message, "err");
         }
-      } else {
-        addLog("এই ব্রাউজারে সরাসরি ফাইল Share সাপোর্ট করছে না। ডাউনলোডকৃত ফাইল থেকে Claude-এ আপলোড করুন।", "err");
-      }
+      } else addLog("এই Browser-এ File Share API নেই। ZIP ডাউনলোড করে Claude-এ Upload করুন।", "err");
     }
-
     function updateSummaryAndUI() {
-      const totalBytes = collectedPages.reduce((acc, p) => acc + new Blob([p.processed]).size, 0);
+      const totalBytes = collectedPages.reduce((sum, p) => sum + Object.values(pageFilesForMode(p, modeSelect.value)).reduce((n, v) => n + new Blob([v]).size, 0), 0);
       summaryBar.style.display = "flex";
       sumSuccess.textContent = "সফল: " + collectedPages.length;
       sumFailed.textContent = "ব্যর্থ: " + failedUrls.length;
       sumSize.textContent = "মোট সাইজ: " + formatBytes(totalBytes);
-
-      if (failedUrls.length > 0) {
-        failedSection.style.display = "block";
-        failedListText.textContent = failedUrls.join(", ");
-      } else {
-        failedSection.style.display = "none";
-      }
-
+      failedSection.style.display = failedUrls.length ? "block" : "none";
+      failedListText.textContent = failedUrls.join(", ");
       fileListEl.innerHTML = "";
       if (!collectedPages.length) {
-        fileListEl.innerHTML = '<span style="color: var(--muted); font-size: 0.86rem;">এখনও কোনো ফাইল সংগ্রহ করা হয়নি।</span>';
+        fileListEl.textContent = "এখনও কোনো ফাইল সংগ্রহ করা হয়নি।";
         shareAllBtn.disabled = true;
         return;
       }
-
       shareAllBtn.disabled = false;
-      const ext = extSelect.value;
-
-      collectedPages.forEach((page) => {
-        const row = document.createElement("div");
-        row.className = "file-item";
-
-        const info = document.createElement("div");
-        info.className = "file-info";
-        const sizeStr = formatBytes(new Blob([page.processed]).size);
-        info.innerHTML = "<strong>" + page.baseName + "." + ext + '</strong><span class="file-meta">' + page.sourceUrl + " • " + sizeStr + " (" + page.proxyUsed + ")</span>";
-
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "btn-sm";
-        btn.textContent = "Share to Claude";
-        btn.addEventListener("click", () => {
-          const singleFile = makeShareFile(page, extSelect.value);
-          shareFiles([singleFile], page.baseName + "." + extSelect.value);
-        });
-
-        row.appendChild(info);
-        row.appendChild(btn);
-        fileListEl.appendChild(row);
+      collectedPages.forEach(page => {
+        const row = document.createElement("div"); row.className = "file-item";
+        const info = document.createElement("div"); info.className = "file-info";
+        const title = document.createElement("strong"); title.textContent = page.title || page.baseName;
+        const meta = document.createElement("span"); meta.className = "file-meta";
+        meta.textContent = page.finalUrl + " • HTTP " + (page.status ?? "?") + " • " + formatBytes(new Blob([page.originalHtml || "", page.renderedHtml || ""]).size);
+        info.append(title, meta);
+        const btn = document.createElement("button"); btn.type = "button"; btn.className = "btn-sm"; btn.textContent = "Share to Claude";
+        btn.addEventListener("click", () => shareFiles(makePageShareFiles(page), page.title || page.baseName));
+        row.append(info, btn); fileListEl.appendChild(row);
       });
     }
-
-    extSelect.addEventListener("change", updateSummaryAndUI);
-
-    modeSelect.addEventListener("change", () => {
-      if (!collectedPages.length) return;
-      const mode = modeSelect.value;
-      collectedPages.forEach((p) => {
-        p.processed = processContent(p.rawHtml, mode);
-      });
-      updateSummaryAndUI();
-    });
-
     async function runBatch(urlsToProcess, appendMode = false) {
-      fetchBtn.disabled = true;
-      retryFailedBtn.disabled = true;
-      shareAllBtn.disabled = true;
-      shareZipBtn.disabled = true;
-
-      if (!appendMode) {
-        collectedPages = [];
-        resetLog();
-      }
-      failedUrls = [];
-      latestZipBlob = null;
-
-      const mode = modeSelect.value;
-      const preference = proxySelect.value;
-      const startIndex = collectedPages.length;
-
-      for (let i = 0; i < urlsToProcess.length; i++) {
-        let targetUrl = urlsToProcess[i].trim();
-        if (!targetUrl) continue;
-        if (!/^https?:\/\//i.test(targetUrl)) {
-          targetUrl = "https://" + targetUrl;
+      fetchBtn.disabled = true; retryFailedBtn.disabled = true; shareAllBtn.disabled = true; shareZipBtn.disabled = true;
+      if (!appendMode) { collectedPages = []; resetLog(); }
+      failedUrls = []; latestZipBlob = null;
+      try {
+        for (let offset = 0; offset < urlsToProcess.length; offset += 10) {
+          const batch = urlsToProcess.slice(offset, offset + 10).map(u => /^https?:\/\//i.test(u.trim()) ? u.trim() : "https://" + u.trim());
+          statusText.textContent = "Playwright দিয়ে সংগ্রহ করা হচ্ছে (" + Math.min(offset + batch.length, urlsToProcess.length) + "/" + urlsToProcess.length + ")...";
+          let results;
+          try { results = await collectFromBackend(batch); }
+          catch (e) { batch.forEach(url => { failedUrls.push(url); addLog("Backend Error: " + e.message, "err"); }); continue; }
+          for (const result of results) {
+            if (!result.ok) {
+              failedUrls.push(result.sourceUrl || batch[result.index] || "Unknown URL");
+              addLog("ব্যর্থ: " + (result.sourceUrl || "URL") + " — " + result.error, "err");
+              continue;
+            }
+            const baseName = buildBaseName(result.sourceUrl, collectedPages.length);
+            collectedPages.push({ ...result, baseName });
+            addLog("সফল: " + (result.title || baseName) + " | Original " + formatBytes(new Blob([result.originalHtml || ""]).size) + " | Rendered " + formatBytes(new Blob([result.renderedHtml || ""]).size), "ok");
+            if (result.navigationWarning) addLog("Navigation Warning: " + result.navigationWarning, "err");
+            if (result.blockedRequests?.length) addLog("নিরাপত্তার কারণে " + result.blockedRequests.length + "টি private/unsupported request block করা হয়েছে।");
+          }
         }
-
-        statusText.textContent = "ফেচ করা হচ্ছে (" + (i + 1) + "/" + urlsToProcess.length + ")...";
-        addLog("ফেচ শুরু: " + targetUrl);
-
-        try {
-          const { html, proxyUsed } = await fetchWithFallback(targetUrl, preference);
-          const baseName = buildBaseName(targetUrl, startIndex + i);
-          const processed = processContent(html, mode);
-
-          collectedPages.push({
-            sourceUrl: targetUrl,
-            baseName,
-            rawHtml: html,
-            processed,
-            proxyUsed
-          });
-          addLog("সফল (" + proxyUsed + "): " + baseName, "ok");
-        } catch (err) {
-          failedUrls.push(targetUrl);
-          addLog("চূড়ান্তভাবে ব্যর্থ: " + targetUrl, "err");
-        }
-      }
-
-      updateSummaryAndUI();
-
-      if (collectedPages.length > 0) {
-        statusText.textContent = "ZIP ফাইল তৈরি হচ্ছে...";
-        const zip = new JSZip();
-        const zipFileExt = mode === "text" ? "txt" : "html";
-
-        collectedPages.forEach((p) => {
-          zip.file(p.baseName + "." + zipFileExt, p.processed);
-        });
-
-        latestZipBlob = await zip.generateAsync({ type: "blob" });
-        const zipFilename = sanitizeZipName(zipNameInput.value);
-
-        const downloadUrl = URL.createObjectURL(latestZipBlob);
-        const link = document.createElement("a");
-        link.href = downloadUrl;
-        link.download = zipFilename;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(downloadUrl), 1500);
-
-        shareZipBtn.disabled = false;
-        statusText.textContent = "সম্পন্ন! " + collectedPages.length + "টি ফাইল নিয়ে " + zipFilename + " ডাউনলোড হয়েছে।";
-        addLog("ZIP ডাউনলোড সম্পন্ন: " + zipFilename + " — এখন 'সব ফাইল Share করুন' বা 'Share to Claude' চাপুন।", "ok");
-      } else {
-        statusText.textContent = "কোনো পেজের কন্টেন্ট সংগ্রহ করা যায়নি।";
-      }
-
-      fetchBtn.disabled = false;
-      retryFailedBtn.disabled = false;
+        updateSummaryAndUI();
+        if (collectedPages.length) {
+          statusText.textContent = "ZIP তৈরি হচ্ছে...";
+          const zip = new JSZip();
+          const mode = modeSelect.value;
+          for (const page of collectedPages) {
+            const folder = zip.folder(page.baseName);
+            const payload = pageFilesForMode(page, mode);
+            for (const [name, content] of Object.entries(payload)) folder.file(name, content);
+            folder.file("README.txt", "Source URL: " + page.sourceUrl + "\nFinal URL: " + page.finalUrl + "\nTitle: " + (page.title || "") + "\n\nClaude-কে বিশ্লেষণের জন্য original.html, rendered.html এবং assets.json দিন।\n");
+          }
+          latestZipBlob = await zip.generateAsync({ type: "blob" });
+          const filename = sanitizeZipName(zipNameInput.value);
+          const objectUrl = URL.createObjectURL(latestZipBlob);
+          const link = document.createElement("a"); link.href = objectUrl; link.download = filename; link.click();
+          setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
+          shareZipBtn.disabled = false;
+          statusText.textContent = "সম্পন্ন! " + collectedPages.length + "টি পেজ ZIP হয়েছে: " + filename;
+          addLog("ZIP ডাউনলোড সম্পন্ন: " + filename, "ok");
+        } else statusText.textContent = "কোনো পেজ সংগ্রহ করা যায়নি। Backend URL ও Backend Status পরীক্ষা করুন।";
+      } catch (e) {
+        statusText.textContent = "প্রসেসিং ব্যর্থ: " + e.message;
+        addLog("প্রসেসিং Error: " + e.message, "err");
+      } finally { fetchBtn.disabled = false; retryFailedBtn.disabled = false; }
     }
-
     fetchBtn.addEventListener("click", () => {
-      const urls = urlsInput.value
-        .split(/\r?\n/)
-        .map((u) => u.trim())
-        .filter(Boolean);
-
-      if (!urls.length) {
-        addLog("ইনপুটে কোনো লিংক পাওয়া যায়নি।", "err");
-        statusText.textContent = "অন্তত একটি ওয়েব পেজের লিংক দিন।";
-        return;
-      }
-
+      const urls = urlsInput.value.split(/\r?\n/).map(u => u.trim()).filter(Boolean);
+      if (!urls.length) { addLog("অন্তত একটি URL দিন।", "err"); return; }
       runBatch(urls, false);
     });
-
-    retryFailedBtn.addEventListener("click", () => {
-      if (!failedUrls.length) return;
-      addLog("ব্যর্থ লিংকগুলো পুনরায় চেষ্টা করা হচ্ছে...");
-      runBatch(failedUrls.slice(), true);
-    });
-
+    retryFailedBtn.addEventListener("click", () => { if (failedUrls.length) runBatch(failedUrls.slice(), true); });
     copyFailedBtn.addEventListener("click", async () => {
-      if (!failedUrls.length) return;
-      try {
-        await navigator.clipboard.writeText(failedUrls.join("\n"));
-        addLog("ব্যর্থ লিংকগুলো ক্লিপবোর্ডে কপি হয়েছে।", "ok");
-      } catch (e) {
-        addLog("ক্লিপবোর্ডে কপি করা যায়নি।", "err");
-      }
+      try { await navigator.clipboard.writeText(failedUrls.join("\n")); addLog("Failed URL কপি হয়েছে।", "ok"); }
+      catch { addLog("কপি করা যায়নি।", "err"); }
     });
-
     shareAllBtn.addEventListener("click", () => {
-      const ext = extSelect.value;
-      const files = collectedPages.map((page) => makeShareFile(page, ext));
-      shareFiles(files, "Collected Pages for Claude");
+      const files = collectedPages.flatMap(makePageShareFiles);
+      shareFiles(files, "Collected Website HTML for Claude");
     });
-
     shareZipBtn.addEventListener("click", () => {
       if (!latestZipBlob) return;
-      const zipFilename = sanitizeZipName(zipNameInput.value);
-      const zipFile = new File([latestZipBlob], zipFilename, {
-        type: "application/zip"
-      });
-      shareFiles([zipFile], zipFilename);
+      const filename = sanitizeZipName(zipNameInput.value);
+      shareFiles([new File([latestZipBlob], filename, { type: "application/zip" })], filename);
     });
-
     clearBtn.addEventListener("click", () => {
-      urlsInput.value = "";
-      localStorage.removeItem(STORAGE_KEY);
-      collectedPages = [];
-      failedUrls = [];
-      latestZipBlob = null;
-      summaryBar.style.display = "none";
-      failedSection.style.display = "none";
-      fileListEl.innerHTML = '<span style="color: var(--muted); font-size: 0.86rem;">এখনও কোনো ফাইল সংগ্রহ করা হয়নি।</span>';
-      shareAllBtn.disabled = true;
-      shareZipBtn.disabled = true;
-      resetLog();
+      urlsInput.value = ""; localStorage.removeItem(STORAGE_KEY);
+      collectedPages = []; failedUrls = []; latestZipBlob = null;
+      summaryBar.style.display = "none"; failedSection.style.display = "none";
+      fileListEl.textContent = "এখনও কোনো ফাইল সংগ্রহ করা হয়নি।";
+      shareAllBtn.disabled = true; shareZipBtn.disabled = true; resetLog();
       statusText.textContent = "সবকিছু ক্লিয়ার করা হয়েছে।";
     });
   </script>
