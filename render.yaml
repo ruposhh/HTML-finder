@@ -2,6 +2,7 @@ services:
   - type: web
     name: html-collector-pro
     runtime: docker
+    plan: free
     healthCheckPath: /api/health
     envVars:
       - key: API_TOKEN
