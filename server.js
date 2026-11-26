@@ -10,10 +10,16 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
+// Render runs behind a proxy: use the real client IP for rate limiting.
+app.set('trust proxy', 1);
+// Lightweight health check. Must stay BEFORE the rate limiter and independent of scraping.
+app.get('/api/health', (_req, res) => res.status(200).json({ ok: true, service: 'HTML Collector Playwright API', maxUrls: Number(process.env.MAX_URLS || 10) }));
 const PORT = Number(process.env.PORT || 3000);
 const MAX_URLS = Number(process.env.MAX_URLS || 10);
 const NAV_TIMEOUT = Number(process.env.NAV_TIMEOUT_MS || 30000);
 const MAX_HTML_BYTES = Number(process.env.MAX_HTML_BYTES || 5 * 1024 * 1024);
+const MAX_CONCURRENT = Number(process.env.MAX_CONCURRENT || 1);
+let activeCollects = 0;
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || '').split(',').map(x => x.trim()).filter(Boolean);
 
 app.use(cors({ origin(origin, cb) {
@@ -123,7 +129,6 @@ async function collectOne(browser, inputUrl, index) {
   return result;
 }
 
-app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'HTML Collector Playwright API', maxUrls: MAX_URLS }));
 app.post('/api/collect', async (req, res) => {
   if (process.env.API_TOKEN && req.get('x-api-token') !== process.env.API_TOKEN) return res.status(401).json({ error: 'Backend API Token সঠিক নয়।' });
   const urls = req.body?.urls;
@@ -131,6 +136,8 @@ app.post('/api/collect', async (req, res) => {
   if (urls.length > MAX_URLS) return res.status(400).json({ error: `একবারে সর্বোচ্চ ${MAX_URLS}টি URL দেওয়া যাবে।` });
   if (urls.some(u => typeof u !== 'string' || u.length > 2048)) return res.status(400).json({ error: 'URL-এর ফরম্যাট বা দৈর্ঘ্য সঠিক নয়।' });
 
+  if (activeCollects >= MAX_CONCURRENT) return res.status(503).json({ error: 'Server ব্যস্ত আছে। আগের সংগ্রহ শেষ হলে আবার চেষ্টা করুন।' });
+  activeCollects++;
   let browser;
   try {
     browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
@@ -144,8 +151,15 @@ app.post('/api/collect', async (req, res) => {
     console.error(e);
     res.status(500).json({ error: 'Browser engine চালু করা যায়নি: ' + e.message });
   } finally {
+    activeCollects--;
     if (browser) await browser.close().catch(() => {});
   }
 });
 
-app.listen(PORT, '0.0.0.0', () => console.log(`HTML Collector API listening on ${PORT}`));
+process.on('unhandledRejection', err => console.error('unhandledRejection:', err));
+process.on('uncaughtException', err => console.error('uncaughtException:', err));
+
+const server = app.listen(PORT, '0.0.0.0', () => console.log(`HTML Collector API listening on ${PORT}`));
+// Avoid sporadic 502 from the Render proxy reusing idle connections.
+server.keepAliveTimeout = 120000;
+server.headersTimeout = 121000;
