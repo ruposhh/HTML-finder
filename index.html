@@ -280,6 +280,7 @@
         <button id="fetchBtn" type="button" class="btn-primary">HTML সংগ্রহ করে ZIP বানান</button>
         <button id="shareAllBtn" type="button" class="btn-secondary" disabled>সব ফাইল Share করুন</button>
         <button id="shareZipBtn" type="button" class="btn-secondary" disabled>ZIP Share করুন</button>
+        <button id="downloadZipBtn" type="button" class="btn-primary" disabled>ZIP Download করুন</button>
         <button id="clearBtn" type="button" class="btn-secondary">Clear</button>
       </div>
 
@@ -325,6 +326,7 @@
     const fetchBtn = document.getElementById("fetchBtn");
     const shareAllBtn = document.getElementById("shareAllBtn");
     const shareZipBtn = document.getElementById("shareZipBtn");
+    const downloadZipBtn = document.getElementById("downloadZipBtn");
     const clearBtn = document.getElementById("clearBtn");
     const statusText = document.getElementById("statusText");
     const summaryBar = document.getElementById("summaryBar");
@@ -427,16 +429,59 @@
       }
       return files;
     }
+    function downloadBlob(blob, filename) {
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = filename;
+      link.style.display = "none";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      // Keep the URL alive long enough for Android Chrome to start the download.
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+      addLog("ডাউনলোড শুরু হয়েছে: " + filename, "ok");
+    }
+
+    async function shareFallbackDownload(files, titleText) {
+      try {
+        const fallbackZip = new JSZip();
+        files.forEach(file => fallbackZip.file(file.name, file));
+        const blob = await fallbackZip.generateAsync({ type: "blob" });
+        const safeName = (titleText || "html_collector_files")
+          .replace(/[^a-zA-Z0-9-_]/g, "_") + ".zip";
+        downloadBlob(blob, safeName);
+        statusText.textContent = "Share চালু হয়নি। ফাইলগুলো ZIP করে Download করা হয়েছে—Downloads থেকে Share করুন।";
+        addLog("Android Share Permission/API ব্যর্থ। বিকল্প ZIP ডাউনলোড করা হয়েছে।", "err");
+      } catch (error) {
+        addLog("Share fallback ZIP তৈরি ব্যর্থ: " + error.message, "err");
+      }
+    }
+
     async function shareFiles(files, titleText) {
-      if (!files.length) return addLog("শেয়ার করার মতো কোনো ফাইল নেই।", "err");
-      if (navigator.canShare && navigator.canShare({ files })) {
+      if (!files.length) {
+        addLog("শেয়ার করার মতো কোনো ফাইল নেই।", "err");
+        return;
+      }
+
+      if (navigator.share && navigator.canShare) {
         try {
-          await navigator.share({ files, title: titleText, text: "Website source and rendered HTML for Claude" });
-          addLog("Share Sheet খোলা হয়েছে। Claude নির্বাচন করে ফাইল যুক্ত করুন।", "ok");
+          if (navigator.canShare({ files })) {
+            await navigator.share({
+              files,
+              title: titleText,
+              text: "Website source and rendered HTML for Claude"
+            });
+            addLog("Share Sheet খোলা হয়েছে। Claude নির্বাচন করে ফাইল যুক্ত করুন।", "ok");
+            return;
+          }
         } catch (err) {
-          if (err.name !== "AbortError") addLog("Share ব্যর্থ: " + err.message, "err");
+          if (err.name === "AbortError") return;
+          addLog("Share API ব্যর্থ: " + err.message, "err");
         }
-      } else addLog("এই Browser-এ File Share API নেই। ZIP ডাউনলোড করে Claude-এ Upload করুন।", "err");
+      }
+
+      await shareFallbackDownload(files, titleText);
     }
     function updateSummaryAndUI() {
       const totalBytes = collectedPages.reduce((sum, p) => sum + Object.values(pageFilesForMode(p, modeSelect.value)).reduce((n, v) => n + new Blob([v]).size, 0), 0);
@@ -502,10 +547,9 @@
           }
           latestZipBlob = await zip.generateAsync({ type: "blob" });
           const filename = sanitizeZipName(zipNameInput.value);
-          const objectUrl = URL.createObjectURL(latestZipBlob);
-          const link = document.createElement("a"); link.href = objectUrl; link.download = filename; link.click();
-          setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
+          downloadBlob(latestZipBlob, filename);
           shareZipBtn.disabled = false;
+          downloadZipBtn.disabled = false;
           statusText.textContent = "সম্পন্ন! " + collectedPages.length + "টি পেজ ZIP হয়েছে: " + filename;
           addLog("ZIP ডাউনলোড সম্পন্ন: " + filename, "ok");
         } else statusText.textContent = "কোনো পেজ সংগ্রহ করা যায়নি। Backend URL ও Backend Status পরীক্ষা করুন।";
@@ -533,12 +577,16 @@
       const filename = sanitizeZipName(zipNameInput.value);
       shareFiles([new File([latestZipBlob], filename, { type: "application/zip" })], filename);
     });
+    downloadZipBtn.addEventListener("click", () => {
+      if (!latestZipBlob) return;
+      downloadBlob(latestZipBlob, sanitizeZipName(zipNameInput.value));
+    });
     clearBtn.addEventListener("click", () => {
       urlsInput.value = ""; localStorage.removeItem(STORAGE_KEY);
       collectedPages = []; failedUrls = []; latestZipBlob = null;
       summaryBar.style.display = "none"; failedSection.style.display = "none";
       fileListEl.textContent = "এখনও কোনো ফাইল সংগ্রহ করা হয়নি।";
-      shareAllBtn.disabled = true; shareZipBtn.disabled = true; resetLog();
+      shareAllBtn.disabled = true; shareZipBtn.disabled = true; downloadZipBtn.disabled = true; resetLog();
       statusText.textContent = "সবকিছু ক্লিয়ার করা হয়েছে।";
     });
   </script>
