@@ -1,0 +1,676 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HTML Collector to ZIP & Share</title>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --subcard: #0b1120;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-hover: #0ea5e9;
+      --success: #22c55e;
+      --error: #ef4444;
+      --border: #334155;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 14px;
+    }
+
+    .container {
+      max-width: 720px;
+      margin: 0 auto;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+
+    h1 {
+      font-size: 1.28rem;
+      margin: 0 0 6px;
+    }
+
+    p.sub {
+      margin: 0 0 14px;
+      color: var(--muted);
+      font-size: 0.9rem;
+      line-height: 1.5;
+    }
+
+    label {
+      display: block;
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+
+    textarea, select, input[type="text"] {
+      width: 100%;
+      background: var(--subcard);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 12px;
+      font-size: 0.92rem;
+    }
+
+    textarea {
+      min-height: 145px;
+      resize: vertical;
+      line-height: 1.45;
+    }
+
+    details.options {
+      margin-top: 12px;
+      background: var(--subcard);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+
+    details.options summary {
+      cursor: pointer;
+      font-size: 0.9rem;
+      font-weight: 600;
+      color: var(--accent);
+      user-select: none;
+    }
+
+    .opt-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-top: 12px;
+    }
+
+    @media (max-width: 540px) {
+      .opt-grid { grid-template-columns: 1fr; }
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 14px;
+    }
+
+    button {
+      border: none;
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.15s ease;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #06202a;
+    }
+
+    .btn-primary:hover { background: var(--accent-hover); }
+
+    .btn-secondary {
+      background: #334155;
+      color: var(--text);
+    }
+
+    .btn-secondary:disabled, .btn-primary:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .status {
+      margin-top: 12px;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+
+    .summary-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 10px;
+      font-size: 0.84rem;
+    }
+
+    .badge {
+      background: var(--subcard);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+    }
+
+    .file-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .file-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      background: var(--subcard);
+      border: 1px solid var(--border);
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 0.86rem;
+    }
+
+    .file-info {
+      word-break: break-all;
+    }
+
+    .file-meta {
+      display: block;
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .btn-sm {
+      padding: 7px 11px;
+      font-size: 0.82rem;
+      background: #1d4ed8;
+      color: #fff;
+      flex-shrink: 0;
+    }
+
+    .failed-box {
+      margin-top: 10px;
+      background: #1a0d12;
+      border: 1px solid #7f1d1d;
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.84rem;
+    }
+
+    .failed-actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 8px;
+      flex-wrap: wrap;
+    }
+
+    pre.log {
+      background: var(--subcard);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      margin: 8px 0 0;
+      font-size: 0.8rem;
+      line-height: 1.5;
+      max-height: 200px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .ok { color: var(--success); }
+    .err { color: var(--error); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>HTML Collector → ZIP & Share</h1>
+      <p class="sub">
+        একসাথে একাধিক পেজের লিংক দিন। অ্যাপটি স্বয়ংক্রিয়ভাবে HTML এনে ZIP বানাবে এবং ফোনের Share মেনু দিয়ে সরাসরি Claude-এ পাঠানোর সুবিধা দেবে।
+      </p>
+
+      <label for="urlsInput">ওয়েব পেজের লিংকসমূহ (প্রতি লাইনে একটি করে):</label>
+      <textarea id="urlsInput" placeholder="https://example.com&#10;https://example.com/about"></textarea>
+
+      <details class="options">
+        <summary>More Options (ফরম্যাট, ক্লিন মোড ও ZIP নাম)</summary>
+        <div class="opt-grid">
+          <div>
+            <label for="modeSelect">কন্টেন্ট মোড:</label>
+            <select id="modeSelect">
+              <option value="raw">Raw HTML (সম্পূর্ণ সোর্স কোড)</option>
+              <option value="clean">Clean HTML (Script/Style বাদে হালকা)</option>
+              <option value="text">Plain Text (শুধু মূল লেখা - Claude-এর জন্য সেরা)</option>
+            </select>
+          </div>
+          <div>
+            <label for="extSelect">Share ফাইলের ধরন:</label>
+            <select id="extSelect">
+              <option value="txt">.txt (Claude-এ শেয়ারের জন্য সহজ)</option>
+              <option value="html">.html (HTML ফাইল হিসেবে)</option>
+            </select>
+          </div>
+          <div>
+            <label for="zipNameInput">ZIP ফাইলের নাম:</label>
+            <input type="text" id="zipNameInput" value="collected_html_pages" placeholder="collected_html_pages" />
+          </div>
+          <div>
+            <label for="proxySelect">প্রাথমিক প্রক্সি (ব্যর্থ হলে অটো-ফলব্যাক):</label>
+            <select id="proxySelect">
+              <option value="auto">Auto (AllOrigins → CodeTabs)</option>
+              <option value="codetabs">CodeTabs আগে চেষ্টা করুন</option>
+            </select>
+          </div>
+        </div>
+      </details>
+
+      <div class="actions">
+        <button id="fetchBtn" class="btn-primary">HTML এনে ZIP বানান</button>
+        <button id="shareAllBtn" class="btn-secondary" disabled>সব ফাইল Share করুন</button>
+        <button id="shareZipBtn" class="btn-secondary" disabled>ZIP Share করুন</button>
+        <button id="clearBtn" class="btn-secondary">Clear</button>
+      </div>
+
+      <div id="statusText" class="status">প্রস্তুত। লিংক দিয়ে বাটনে চাপ দিন।</div>
+
+      <div id="summaryBar" class="summary-bar" style="display:none;">
+        <span class="badge ok" id="sumSuccess">সফল: 0</span>
+        <span class="badge err" id="sumFailed">ব্যর্থ: 0</span>
+        <span class="badge" id="sumSize">মোট সাইজ: 0 KB</span>
+      </div>
+
+      <div id="failedSection" class="failed-box" style="display:none;">
+        <strong class="err">ব্যর্থ লিংকসমূহ:</strong>
+        <div id="failedListText" style="margin-top:4px; word-break:break-all;"></div>
+        <div class="failed-actions">
+          <button id="retryFailedBtn" class="btn-sm" style="background:#b91c1c;">Retry Failed</button>
+          <button id="copyFailedBtn" class="btn-sm" style="background:#334155;">Copy Failed URLs</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <strong>সংগৃহীত ফাইলসমূহ</strong>
+      <div id="fileList" class="file-list">
+        <span style="color: var(--muted); font-size: 0.86rem;">এখনও কোনো ফাইল সংগ্রহ করা হয়নি।</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <strong>প্রসেস লগ</strong>
+      <pre id="logBox" class="log">লগ শুরু হবে এখানে...</pre>
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = "html_collector_saved_urls_v2";
+
+    const urlsInput = document.getElementById("urlsInput");
+    const modeSelect = document.getElementById("modeSelect");
+    const extSelect = document.getElementById("extSelect");
+    const zipNameInput = document.getElementById("zipNameInput");
+    const proxySelect = document.getElementById("proxySelect");
+
+    const fetchBtn = document.getElementById("fetchBtn");
+    const shareAllBtn = document.getElementById("shareAllBtn");
+    const shareZipBtn = document.getElementById("shareZipBtn");
+    const clearBtn = document.getElementById("clearBtn");
+
+    const statusText = document.getElementById("statusText");
+    const summaryBar = document.getElementById("summaryBar");
+    const sumSuccess = document.getElementById("sumSuccess");
+    const sumFailed = document.getElementById("sumFailed");
+    const sumSize = document.getElementById("sumSize");
+
+    const failedSection = document.getElementById("failedSection");
+    const failedListText = document.getElementById("failedListText");
+    const retryFailedBtn = document.getElementById("retryFailedBtn");
+    const copyFailedBtn = document.getElementById("copyFailedBtn");
+
+    const fileListEl = document.getElementById("fileList");
+    const logBox = document.getElementById("logBox");
+
+    let collectedPages = [];
+    let failedUrls = [];
+    let latestZipBlob = null;
+
+    // Load saved URLs from LocalStorage
+    const savedUrls = localStorage.getItem(STORAGE_KEY);
+    if (savedUrls) {
+      urlsInput.value = savedUrls;
+    }
+
+    urlsInput.addEventListener("input", () => {
+      localStorage.setItem(STORAGE_KEY, urlsInput.value);
+    });
+
+    function addLog(msg, type = "") {
+      const time = new Date().toLocaleTimeString();
+      const line = document.createElement("div");
+      if (type) line.className = type;
+      line.textContent = `[${time}] ${msg}`;
+      logBox.appendChild(line);
+      logBox.scrollTop = logBox.scrollHeight;
+    }
+
+    function formatBytes(bytes) {
+      if (bytes < 1024) return bytes + " B";
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+      return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+    }
+
+    function sanitizeZipName(raw) {
+      const clean = (raw || "").trim().replace(/[^a-zA-Z0-9-_]/g, "_");
+      return (clean || "collected_html_pages") + ".zip";
+    }
+
+    function buildBaseName(rawUrl, index) {
+      try {
+        const u = new URL(rawUrl);
+        const slug = u.pathname
+          .replace(/[^a-zA-Z0-9-_]/g, "_")
+          .replace(/^_+|_+$/g, "")
+          .slice(0, 40);
+        return `${u.hostname}_${slug || "page"}_${index + 1}`;
+      } catch {
+        return `page_${index + 1}`;
+      }
+    }
+
+    function processContent(rawHtml, mode) {
+      if (mode === "raw") return rawHtml;
+
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(rawHtml, "text/html");
+      doc.querySelectorAll("script, style, noscript, iframe, svg").forEach((el) => el.remove());
+
+      if (mode === "clean") {
+        return "<!DOCTYPE html>
+" + doc.documentElement.outerHTML;
+      }
+
+      // Plain text mode
+      const title = doc.title ? `Title: ${doc.title}
+
+` : "";
+      const bodyText = (doc.body ? doc.body.innerText : doc.documentElement.innerText || "")
+        .replace(/
+{3,}/g, "
+
+")
+        .trim();
+      return title + bodyText;
+    }
+
+    async function fetchWithFallback(targetUrl, preference) {
+      const encoded = encodeURIComponent(targetUrl);
+      const providers =
+        preference === "codetabs"
+          ? [
+              { name: "CodeTabs", url: `https://api.codetabs.com/v1/proxy?quest=${encoded}` },
+              { name: "AllOrigins", url: `https://api.allorigins.win/raw?url=${encoded}` }
+            ]
+          : [
+              { name: "AllOrigins", url: `https://api.allorigins.win/raw?url=${encoded}` },
+              { name: "CodeTabs", url: `https://api.codetabs.com/v1/proxy?quest=${encoded}` }
+            ];
+
+      let lastErr = null;
+      for (const p of providers) {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 18000);
+          const res = await fetch(p.url, { signal: controller.signal });
+          clearTimeout(timer);
+          if (!res.ok) throw new Error(`${p.name} HTTP ${res.status}`);
+          const text = await res.text();
+          if (!text || text.trim().length < 20) throw new Error(`${p.name} খালি রেসপন্স দিয়েছে`);
+          return { html: text, proxyUsed: p.name };
+        } catch (err) {
+          lastErr = err;
+          addLog(`প্রক্সি চেষ্টা ব্যর্থ (${p.name}): ${err.message}`, "err");
+        }
+      }
+      throw lastErr || new Error("সব প্রক্সি ব্যর্থ হয়েছে");
+    }
+
+    function makeShareFile(page, ext) {
+      const mime = ext === "html" ? "text/html" : "text/plain";
+      return new File([page.processed], `${page.baseName}.${ext}`, { type: mime });
+    }
+
+    async function shareFiles(files, titleText) {
+      if (!files || !files.length) {
+        alert("শেয়ার করার মতো কোনো ফাইল নেই।");
+        return;
+      }
+
+      if (navigator.canShare && navigator.canShare({ files })) {
+        try {
+          await navigator.share({
+            files,
+            title: titleText,
+            text: "Collected pages for Claude"
+          });
+          addLog("Share মেনু সফলভাবে সম্পন্ন হয়েছে।", "ok");
+        } catch (err) {
+          if (err.name !== "AbortError") {
+            addLog(`Share ব্যর্থ: ${err.message}`, "err");
+            alert("সরাসরি Share করা যায়নি। ডাউনলোডকৃত ফাইল থেকে Claude-এ আপলোড করুন।");
+          }
+        }
+      } else {
+        alert("এই ব্রাউজারে সরাসরি ফাইল Share সাপোর্ট করছে না। ফাইল ডাউনলোড করে Claude অ্যাপে যুক্ত করুন।");
+      }
+    }
+
+    function updateSummaryAndUI() {
+      const totalBytes = collectedPages.reduce((acc, p) => acc + new Blob([p.processed]).size, 0);
+      summaryBar.style.display = "flex";
+      sumSuccess.textContent = `সফল: ${collectedPages.length}`;
+      sumFailed.textContent = `ব্যর্থ: ${failedUrls.length}`;
+      sumSize.textContent = `মোট সাইজ: ${formatBytes(totalBytes)}`;
+
+      if (failedUrls.length > 0) {
+        failedSection.style.display = "block";
+        failedListText.textContent = failedUrls.join(", ");
+      } else {
+        failedSection.style.display = "none";
+      }
+
+      fileListEl.innerHTML = "";
+      if (!collectedPages.length) {
+        fileListEl.innerHTML = `<span style="color: var(--muted); font-size: 0.86rem;">এখনও কোনো ফাইল সংগ্রহ করা হয়নি।</span>`;
+        shareAllBtn.disabled = true;
+        return;
+      }
+
+      shareAllBtn.disabled = false;
+      const ext = extSelect.value;
+
+      collectedPages.forEach((page) => {
+        const row = document.createElement("div");
+        row.className = "file-item";
+
+        const info = document.createElement("div");
+        info.className = "file-info";
+        const sizeStr = formatBytes(new Blob([page.processed]).size);
+        info.innerHTML = `<strong>${page.baseName}.${ext}</strong><span class="file-meta">${page.sourceUrl} • ${sizeStr} (${page.proxyUsed})</span>`;
+
+        const btn = document.createElement("button");
+        btn.className = "btn-sm";
+        btn.textContent = "Share";
+        btn.addEventListener("click", () => {
+          const singleFile = makeShareFile(page, extSelect.value);
+          shareFiles([singleFile], `${page.baseName}.${extSelect.value}`);
+        });
+
+        row.appendChild(info);
+        row.appendChild(btn);
+        fileListEl.appendChild(row);
+      });
+    }
+
+    extSelect.addEventListener("change", updateSummaryAndUI);
+
+    modeSelect.addEventListener("change", () => {
+      if (!collectedPages.length) return;
+      const mode = modeSelect.value;
+      collectedPages.forEach((p) => {
+        p.processed = processContent(p.rawHtml, mode);
+      });
+      updateSummaryAndUI();
+    });
+
+    async function runBatch(urlsToProcess, appendMode = false) {
+      fetchBtn.disabled = true;
+      retryFailedBtn.disabled = true;
+      shareAllBtn.disabled = true;
+      shareZipBtn.disabled = true;
+
+      if (!appendMode) {
+        collectedPages = [];
+        logBox.innerHTML = "";
+      }
+      failedUrls = [];
+      latestZipBlob = null;
+
+      const mode = modeSelect.value;
+      const preference = proxySelect.value;
+      const startIndex = collectedPages.length;
+
+      for (let i = 0; i < urlsToProcess.length; i++) {
+        let targetUrl = urlsToProcess[i];
+        if (!/^https?:\/\//i.test(targetUrl)) {
+          targetUrl = "https://" + targetUrl;
+        }
+
+        statusText.textContent = `ফেচ করা হচ্ছে (${i + 1}/${urlsToProcess.length})...`;
+        addLog(`ফেচ শুরু: ${targetUrl}`);
+
+        try {
+          const { html, proxyUsed } = await fetchWithFallback(targetUrl, preference);
+          const baseName = buildBaseName(targetUrl, startIndex + i);
+          const processed = processContent(html, mode);
+
+          collectedPages.push({
+            sourceUrl: targetUrl,
+            baseName,
+            rawHtml: html,
+            processed,
+            proxyUsed
+          });
+          addLog(`সফল (${proxyUsed}): ${baseName}`, "ok");
+        } catch (err) {
+          failedUrls.push(targetUrl);
+          addLog(`চূড়ান্তভাবে ব্যর্থ (${targetUrl})`, "err");
+        }
+      }
+
+      updateSummaryAndUI();
+
+      if (collectedPages.length > 0) {
+        statusText.textContent = "ZIP ফাইল তৈরি হচ্ছে...";
+        const zip = new JSZip();
+        const zipFileExt = mode === "text" ? "txt" : "html";
+
+        collectedPages.forEach((p) => {
+          zip.file(`${p.baseName}.${zipFileExt}`, p.processed);
+        });
+
+        latestZipBlob = await zip.generateAsync({ type: "blob" });
+        const zipFilename = sanitizeZipName(zipNameInput.value);
+
+        const downloadUrl = URL.createObjectURL(latestZipBlob);
+        const link = document.createElement("a");
+        link.href = downloadUrl;
+        link.download = zipFilename;
+        link.click();
+        URL.revokeObjectURL(downloadUrl);
+
+        shareZipBtn.disabled = false;
+        statusText.textContent = `সম্পন্ন! ${collectedPages.length}টি ফাইল নিয়ে ${zipFilename} ডাউনলোড হয়েছে।`;
+        addLog(`ZIP ডাউনলোড সম্পন্ন: ${zipFilename}`, "ok");
+      } else {
+        statusText.textContent = "কোনো পেজের কন্টেন্ট সংগ্রহ করা যায়নি।";
+      }
+
+      fetchBtn.disabled = false;
+      retryFailedBtn.disabled = false;
+    }
+
+    fetchBtn.addEventListener("click", () => {
+      const urls = urlsInput.value
+        .split("
+")
+        .map((u) => u.trim())
+        .filter(Boolean);
+
+      if (!urls.length) {
+        alert("অন্তত একটি ওয়েব পেজের লিংক দিন।");
+        return;
+      }
+
+      runBatch(urls, false);
+    });
+
+    retryFailedBtn.addEventListener("click", () => {
+      if (!failedUrls.length) return;
+      addLog("ব্যর্থ লিংকগুলো পুনরায় চেষ্টা করা হচ্ছে...");
+      runBatch([...failedUrls], true);
+    });
+
+    copyFailedBtn.addEventListener("click", async () => {
+      if (!failedUrls.length) return;
+      try {
+        await navigator.clipboard.writeText(failedUrls.join("
+"));
+        addLog("ব্যর্থ লিংকগুলো ক্লিপবোর্ডে কপি হয়েছে।", "ok");
+      } catch {
+        alert(failedUrls.join("
+"));
+      }
+    });
+
+    shareAllBtn.addEventListener("click", () => {
+      const ext = extSelect.value;
+      const files = collectedPages.map((page) => makeShareFile(page, ext));
+      shareFiles(files, "Collected Pages for Claude");
+    });
+
+    shareZipBtn.addEventListener("click", () => {
+      if (!latestZipBlob) return;
+      const zipFilename = sanitizeZipName(zipNameInput.value);
+      const zipFile = new File([latestZipBlob], zipFilename, {
+        type: "application/zip"
+      });
+      shareFiles([zipFile], zipFilename);
+    });
+
+    clearBtn.addEventListener("click", () => {
+      urlsInput.value = "";
+      localStorage.removeItem(STORAGE_KEY);
+      collectedPages = [];
+      failedUrls = [];
+      latestZipBlob = null;
+      summaryBar.style.display = "none";
+      failedSection.style.display = "none";
+      fileListEl.innerHTML = `<span style="color: var(--muted); font-size: 0.86rem;">এখনও কোনো ফাইল সংগ্রহ করা হয়নি।</span>`;
+      shareAllBtn.disabled = true;
+      shareZipBtn.disabled = true;
+      logBox.innerHTML = "";
+      statusText.textContent = "সবকিছু ক্লিয়ার করা হয়েছে।";
+    });
+  </script>
+</body>
+</html>
