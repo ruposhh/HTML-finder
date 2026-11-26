@@ -404,52 +404,77 @@
       doc.querySelectorAll("script, style, noscript, iframe, svg").forEach((el) => el.remove());
 
       if (mode === "clean") {
-        return "<!DOCTYPE html>
-" + doc.documentElement.outerHTML;
+        return "<!DOCTYPE html>\n" + doc.documentElement.outerHTML;
       }
 
-      const title = doc.title ? "Title: " + doc.title + "
-
-" : "";
+      const title = doc.title ? "Title: " + doc.title + "\n\n" : "";
       const bodyText = (doc.body ? doc.body.innerText : doc.documentElement.innerText || "")
-        .replace(/
-{3,}/g, "
-
-")
+        .replace(/\n{3,}/g, "\n\n")
         .trim();
       return title + bodyText;
     }
 
     async function fetchWithFallback(targetUrl, preference) {
       const encoded = encodeURIComponent(targetUrl);
-      const providers =
-        preference === "codetabs"
-          ? [
-              { name: "CodeTabs", url: "https://api.codetabs.com/v1/proxy?quest=" + encoded },
-              { name: "AllOrigins", url: "https://api.allorigins.win/raw?url=" + encoded }
-            ]
-          : [
-              { name: "AllOrigins", url: "https://api.allorigins.win/raw?url=" + encoded },
-              { name: "CodeTabs", url: "https://api.codetabs.com/v1/proxy?quest=" + encoded }
-            ];
+      const allOrigins = {
+        name: "AllOrigins",
+        url: "https://api.allorigins.win/raw?url=" + encoded
+      };
+      const codeTabs = {
+        name: "CodeTabs",
+        url: "https://api.codetabs.com/v1/proxy?quest=" + encoded
+      };
+      const corsProxy = {
+        name: "Corsproxy.io",
+        url: "https://corsproxy.io/?url=" + encoded
+      };
+
+      const providers = preference === "codetabs"
+        ? [codeTabs, allOrigins, corsProxy]
+        : [allOrigins, codeTabs, corsProxy];
 
       let lastErr = null;
-      for (const p of providers) {
+
+      for (const provider of providers) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 20000);
+
         try {
-          addLog(p.name + " দিয়ে চেষ্টা করা হচ্ছে...");
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 12000);
-          const res = await fetch(p.url, { signal: controller.signal });
+          addLog(provider.name + " দিয়ে চেষ্টা করা হচ্ছে...");
+          const response = await fetch(provider.url, {
+            method: "GET",
+            signal: controller.signal,
+            cache: "no-store"
+          });
+
+          if (!response.ok) {
+            throw new Error(provider.name + " HTTP " + response.status);
+          }
+
+          const content = await response.text();
+          if (!content || content.trim().length < 20) {
+            throw new Error(provider.name + " খালি রেসপন্স দিয়েছে");
+          }
+
+          // Some proxy services return JSON error messages with HTTP 200.
+          const trimmed = content.trim();
+          if (
+            (trimmed.startsWith("{") && /"error"\\s*:|"message"\\s*:/i.test(trimmed)) ||
+            /access denied|rate limit exceeded|cloudflare.*blocked/i.test(trimmed.slice(0, 1200))
+          ) {
+            throw new Error(provider.name + " টার্গেট পেজের বদলে error/block page দিয়েছে");
+          }
+
+          return { html: content, proxyUsed: provider.name };
+        } catch (error) {
+          lastErr = error;
+          const reason = error.name === "AbortError" ? "Timeout (20s)" : error.message;
+          addLog("প্রক্সি ব্যর্থ (" + provider.name + "): " + reason, "err");
+        } finally {
           clearTimeout(timer);
-          if (!res.ok) throw new Error(p.name + " HTTP " + res.status);
-          const text = await res.text();
-          if (!text || text.trim().length < 20) throw new Error(p.name + " খালি রেসপন্স দিয়েছে");
-          return { html: text, proxyUsed: p.name };
-        } catch (err) {
-          lastErr = err;
-          addLog("প্রক্সি ব্যর্থ (" + p.name + "): " + (err.name === "AbortError" ? "Timeout" : err.message), "err");
         }
       }
+
       throw lastErr || new Error("সব প্রক্সি ব্যর্থ হয়েছে");
     }
 
@@ -606,7 +631,7 @@
         link.href = downloadUrl;
         link.download = zipFilename;
         link.click();
-        URL.revokeObjectURL(downloadUrl);
+        setTimeout(() => URL.revokeObjectURL(downloadUrl), 1500);
 
         shareZipBtn.disabled = false;
         statusText.textContent = "সম্পন্ন! " + collectedPages.length + "টি ফাইল নিয়ে " + zipFilename + " ডাউনলোড হয়েছে।";
@@ -621,8 +646,7 @@
 
     fetchBtn.addEventListener("click", () => {
       const urls = urlsInput.value
-        .split(/?
-/)
+        .split(/\r?\n/)
         .map((u) => u.trim())
         .filter(Boolean);
 
@@ -644,8 +668,7 @@
     copyFailedBtn.addEventListener("click", async () => {
       if (!failedUrls.length) return;
       try {
-        await navigator.clipboard.writeText(failedUrls.join("
-"));
+        await navigator.clipboard.writeText(failedUrls.join("\n"));
         addLog("ব্যর্থ লিংকগুলো ক্লিপবোর্ডে কপি হয়েছে।", "ok");
       } catch (e) {
         addLog("ক্লিপবোর্ডে কপি করা যায়নি।", "err");
