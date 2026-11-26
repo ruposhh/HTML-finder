@@ -234,7 +234,7 @@
 <body>
   <div class="container">
     <div class="card">
-      <h1>HTML Collector → ZIP & Share</h1>
+      <h1>HTML Collector to ZIP and Share</h1>
       <p class="sub">
         একসাথে একাধিক পেজের লিংক দিন। অ্যাপটি স্বয়ংক্রিয়ভাবে HTML এনে ZIP বানাবে এবং ফোনের Share মেনু দিয়ে সরাসরি Claude-এ পাঠানোর সুবিধা দেবে।
       </p>
@@ -267,7 +267,7 @@
           <div>
             <label for="proxySelect">প্রাথমিক প্রক্সি (ব্যর্থ হলে অটো-ফলব্যাক):</label>
             <select id="proxySelect">
-              <option value="auto">Auto (AllOrigins → CodeTabs)</option>
+              <option value="auto">Auto (AllOrigins -> CodeTabs)</option>
               <option value="codetabs">CodeTabs আগে চেষ্টা করুন</option>
             </select>
           </div>
@@ -275,10 +275,10 @@
       </details>
 
       <div class="actions">
-        <button id="fetchBtn" class="btn-primary">HTML এনে ZIP বানান</button>
-        <button id="shareAllBtn" class="btn-secondary" disabled>সব ফাইল Share করুন</button>
-        <button id="shareZipBtn" class="btn-secondary" disabled>ZIP Share করুন</button>
-        <button id="clearBtn" class="btn-secondary">Clear</button>
+        <button id="fetchBtn" type="button" class="btn-primary">HTML এনে ZIP বানান</button>
+        <button id="shareAllBtn" type="button" class="btn-secondary" disabled>সব ফাইল Share করুন</button>
+        <button id="shareZipBtn" type="button" class="btn-secondary" disabled>ZIP Share করুন</button>
+        <button id="clearBtn" type="button" class="btn-secondary">Clear</button>
       </div>
 
       <div id="statusText" class="status">প্রস্তুত। লিংক দিয়ে বাটনে চাপ দিন।</div>
@@ -293,8 +293,8 @@
         <strong class="err">ব্যর্থ লিংকসমূহ:</strong>
         <div id="failedListText" style="margin-top:4px; word-break:break-all;"></div>
         <div class="failed-actions">
-          <button id="retryFailedBtn" class="btn-sm" style="background:#b91c1c;">Retry Failed</button>
-          <button id="copyFailedBtn" class="btn-sm" style="background:#334155;">Copy Failed URLs</button>
+          <button id="retryFailedBtn" type="button" class="btn-sm" style="background:#b91c1c;">Retry Failed</button>
+          <button id="copyFailedBtn" type="button" class="btn-sm" style="background:#334155;">Copy Failed URLs</button>
         </div>
       </div>
     </div>
@@ -313,7 +313,7 @@
   </div>
 
   <script>
-    const STORAGE_KEY = "html_collector_saved_urls_v2";
+    const STORAGE_KEY = "html_collector_saved_urls_v3";
 
     const urlsInput = document.getElementById("urlsInput");
     const modeSelect = document.getElementById("modeSelect");
@@ -343,8 +343,8 @@
     let collectedPages = [];
     let failedUrls = [];
     let latestZipBlob = null;
+    let logClearedOnce = false;
 
-    // Load saved URLs from LocalStorage
     const savedUrls = localStorage.getItem(STORAGE_KEY);
     if (savedUrls) {
       urlsInput.value = savedUrls;
@@ -354,11 +354,20 @@
       localStorage.setItem(STORAGE_KEY, urlsInput.value);
     });
 
+    function resetLog() {
+      logBox.textContent = "";
+      logClearedOnce = true;
+    }
+
     function addLog(msg, type = "") {
+      if (!logClearedOnce) {
+        logBox.textContent = "";
+        logClearedOnce = true;
+      }
       const time = new Date().toLocaleTimeString();
       const line = document.createElement("div");
       if (type) line.className = type;
-      line.textContent = `[${time}] ${msg}`;
+      line.textContent = "[" + time + "] " + msg;
       logBox.appendChild(line);
       logBox.scrollTop = logBox.scrollHeight;
     }
@@ -381,9 +390,9 @@
           .replace(/[^a-zA-Z0-9-_]/g, "_")
           .replace(/^_+|_+$/g, "")
           .slice(0, 40);
-        return `${u.hostname}_${slug || "page"}_${index + 1}`;
-      } catch {
-        return `page_${index + 1}`;
+        return u.hostname + "_" + (slug || "page") + "_" + (index + 1);
+      } catch (e) {
+        return "page_" + (index + 1);
       }
     }
 
@@ -399,10 +408,9 @@
 " + doc.documentElement.outerHTML;
       }
 
-      // Plain text mode
-      const title = doc.title ? `Title: ${doc.title}
+      const title = doc.title ? "Title: " + doc.title + "
 
-` : "";
+" : "";
       const bodyText = (doc.body ? doc.body.innerText : doc.documentElement.innerText || "")
         .replace(/
 {3,}/g, "
@@ -417,28 +425,29 @@
       const providers =
         preference === "codetabs"
           ? [
-              { name: "CodeTabs", url: `https://api.codetabs.com/v1/proxy?quest=${encoded}` },
-              { name: "AllOrigins", url: `https://api.allorigins.win/raw?url=${encoded}` }
+              { name: "CodeTabs", url: "https://api.codetabs.com/v1/proxy?quest=" + encoded },
+              { name: "AllOrigins", url: "https://api.allorigins.win/raw?url=" + encoded }
             ]
           : [
-              { name: "AllOrigins", url: `https://api.allorigins.win/raw?url=${encoded}` },
-              { name: "CodeTabs", url: `https://api.codetabs.com/v1/proxy?quest=${encoded}` }
+              { name: "AllOrigins", url: "https://api.allorigins.win/raw?url=" + encoded },
+              { name: "CodeTabs", url: "https://api.codetabs.com/v1/proxy?quest=" + encoded }
             ];
 
       let lastErr = null;
       for (const p of providers) {
         try {
+          addLog(p.name + " দিয়ে চেষ্টা করা হচ্ছে...");
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 18000);
+          const timer = setTimeout(() => controller.abort(), 12000);
           const res = await fetch(p.url, { signal: controller.signal });
           clearTimeout(timer);
-          if (!res.ok) throw new Error(`${p.name} HTTP ${res.status}`);
+          if (!res.ok) throw new Error(p.name + " HTTP " + res.status);
           const text = await res.text();
-          if (!text || text.trim().length < 20) throw new Error(`${p.name} খালি রেসপন্স দিয়েছে`);
+          if (!text || text.trim().length < 20) throw new Error(p.name + " খালি রেসপন্স দিয়েছে");
           return { html: text, proxyUsed: p.name };
         } catch (err) {
           lastErr = err;
-          addLog(`প্রক্সি চেষ্টা ব্যর্থ (${p.name}): ${err.message}`, "err");
+          addLog("প্রক্সি ব্যর্থ (" + p.name + "): " + (err.name === "AbortError" ? "Timeout" : err.message), "err");
         }
       }
       throw lastErr || new Error("সব প্রক্সি ব্যর্থ হয়েছে");
@@ -446,12 +455,12 @@
 
     function makeShareFile(page, ext) {
       const mime = ext === "html" ? "text/html" : "text/plain";
-      return new File([page.processed], `${page.baseName}.${ext}`, { type: mime });
+      return new File([page.processed], page.baseName + "." + ext, { type: mime });
     }
 
     async function shareFiles(files, titleText) {
       if (!files || !files.length) {
-        alert("শেয়ার করার মতো কোনো ফাইল নেই।");
+        addLog("শেয়ার করার মতো কোনো ফাইল নেই।", "err");
         return;
       }
 
@@ -462,24 +471,23 @@
             title: titleText,
             text: "Collected pages for Claude"
           });
-          addLog("Share মেনু সফলভাবে সম্পন্ন হয়েছে।", "ok");
+          addLog("Share মেনু সফলভাবে সম্পন্ন হয়েছে। Claude বেছে নিয়ে যুক্ত করুন।", "ok");
         } catch (err) {
           if (err.name !== "AbortError") {
-            addLog(`Share ব্যর্থ: ${err.message}`, "err");
-            alert("সরাসরি Share করা যায়নি। ডাউনলোডকৃত ফাইল থেকে Claude-এ আপলোড করুন।");
+            addLog("সরাসরি Share ব্যর্থ: " + err.message + " — ফাইল ডাউনলোড হয়েছে, সেখান থেকে Claude-এ আপলোড করুন।", "err");
           }
         }
       } else {
-        alert("এই ব্রাউজারে সরাসরি ফাইল Share সাপোর্ট করছে না। ফাইল ডাউনলোড করে Claude অ্যাপে যুক্ত করুন।");
+        addLog("এই ব্রাউজারে সরাসরি ফাইল Share সাপোর্ট করছে না। ডাউনলোডকৃত ফাইল থেকে Claude-এ আপলোড করুন।", "err");
       }
     }
 
     function updateSummaryAndUI() {
       const totalBytes = collectedPages.reduce((acc, p) => acc + new Blob([p.processed]).size, 0);
       summaryBar.style.display = "flex";
-      sumSuccess.textContent = `সফল: ${collectedPages.length}`;
-      sumFailed.textContent = `ব্যর্থ: ${failedUrls.length}`;
-      sumSize.textContent = `মোট সাইজ: ${formatBytes(totalBytes)}`;
+      sumSuccess.textContent = "সফল: " + collectedPages.length;
+      sumFailed.textContent = "ব্যর্থ: " + failedUrls.length;
+      sumSize.textContent = "মোট সাইজ: " + formatBytes(totalBytes);
 
       if (failedUrls.length > 0) {
         failedSection.style.display = "block";
@@ -490,7 +498,7 @@
 
       fileListEl.innerHTML = "";
       if (!collectedPages.length) {
-        fileListEl.innerHTML = `<span style="color: var(--muted); font-size: 0.86rem;">এখনও কোনো ফাইল সংগ্রহ করা হয়নি।</span>`;
+        fileListEl.innerHTML = '<span style="color: var(--muted); font-size: 0.86rem;">এখনও কোনো ফাইল সংগ্রহ করা হয়নি।</span>';
         shareAllBtn.disabled = true;
         return;
       }
@@ -505,14 +513,15 @@
         const info = document.createElement("div");
         info.className = "file-info";
         const sizeStr = formatBytes(new Blob([page.processed]).size);
-        info.innerHTML = `<strong>${page.baseName}.${ext}</strong><span class="file-meta">${page.sourceUrl} • ${sizeStr} (${page.proxyUsed})</span>`;
+        info.innerHTML = "<strong>" + page.baseName + "." + ext + '</strong><span class="file-meta">' + page.sourceUrl + " • " + sizeStr + " (" + page.proxyUsed + ")</span>";
 
         const btn = document.createElement("button");
+        btn.type = "button";
         btn.className = "btn-sm";
-        btn.textContent = "Share";
+        btn.textContent = "Share to Claude";
         btn.addEventListener("click", () => {
           const singleFile = makeShareFile(page, extSelect.value);
-          shareFiles([singleFile], `${page.baseName}.${extSelect.value}`);
+          shareFiles([singleFile], page.baseName + "." + extSelect.value);
         });
 
         row.appendChild(info);
@@ -540,7 +549,7 @@
 
       if (!appendMode) {
         collectedPages = [];
-        logBox.innerHTML = "";
+        resetLog();
       }
       failedUrls = [];
       latestZipBlob = null;
@@ -550,13 +559,14 @@
       const startIndex = collectedPages.length;
 
       for (let i = 0; i < urlsToProcess.length; i++) {
-        let targetUrl = urlsToProcess[i];
+        let targetUrl = urlsToProcess[i].trim();
+        if (!targetUrl) continue;
         if (!/^https?:\/\//i.test(targetUrl)) {
           targetUrl = "https://" + targetUrl;
         }
 
-        statusText.textContent = `ফেচ করা হচ্ছে (${i + 1}/${urlsToProcess.length})...`;
-        addLog(`ফেচ শুরু: ${targetUrl}`);
+        statusText.textContent = "ফেচ করা হচ্ছে (" + (i + 1) + "/" + urlsToProcess.length + ")...";
+        addLog("ফেচ শুরু: " + targetUrl);
 
         try {
           const { html, proxyUsed } = await fetchWithFallback(targetUrl, preference);
@@ -570,10 +580,10 @@
             processed,
             proxyUsed
           });
-          addLog(`সফল (${proxyUsed}): ${baseName}`, "ok");
+          addLog("সফল (" + proxyUsed + "): " + baseName, "ok");
         } catch (err) {
           failedUrls.push(targetUrl);
-          addLog(`চূড়ান্তভাবে ব্যর্থ (${targetUrl})`, "err");
+          addLog("চূড়ান্তভাবে ব্যর্থ: " + targetUrl, "err");
         }
       }
 
@@ -585,7 +595,7 @@
         const zipFileExt = mode === "text" ? "txt" : "html";
 
         collectedPages.forEach((p) => {
-          zip.file(`${p.baseName}.${zipFileExt}`, p.processed);
+          zip.file(p.baseName + "." + zipFileExt, p.processed);
         });
 
         latestZipBlob = await zip.generateAsync({ type: "blob" });
@@ -599,8 +609,8 @@
         URL.revokeObjectURL(downloadUrl);
 
         shareZipBtn.disabled = false;
-        statusText.textContent = `সম্পন্ন! ${collectedPages.length}টি ফাইল নিয়ে ${zipFilename} ডাউনলোড হয়েছে।`;
-        addLog(`ZIP ডাউনলোড সম্পন্ন: ${zipFilename}`, "ok");
+        statusText.textContent = "সম্পন্ন! " + collectedPages.length + "টি ফাইল নিয়ে " + zipFilename + " ডাউনলোড হয়েছে।";
+        addLog("ZIP ডাউনলোড সম্পন্ন: " + zipFilename + " — এখন 'সব ফাইল Share করুন' বা 'Share to Claude' চাপুন।", "ok");
       } else {
         statusText.textContent = "কোনো পেজের কন্টেন্ট সংগ্রহ করা যায়নি।";
       }
@@ -611,13 +621,14 @@
 
     fetchBtn.addEventListener("click", () => {
       const urls = urlsInput.value
-        .split("
-")
+        .split(/?
+/)
         .map((u) => u.trim())
         .filter(Boolean);
 
       if (!urls.length) {
-        alert("অন্তত একটি ওয়েব পেজের লিংক দিন।");
+        addLog("ইনপুটে কোনো লিংক পাওয়া যায়নি।", "err");
+        statusText.textContent = "অন্তত একটি ওয়েব পেজের লিংক দিন।";
         return;
       }
 
@@ -627,7 +638,7 @@
     retryFailedBtn.addEventListener("click", () => {
       if (!failedUrls.length) return;
       addLog("ব্যর্থ লিংকগুলো পুনরায় চেষ্টা করা হচ্ছে...");
-      runBatch([...failedUrls], true);
+      runBatch(failedUrls.slice(), true);
     });
 
     copyFailedBtn.addEventListener("click", async () => {
@@ -636,9 +647,8 @@
         await navigator.clipboard.writeText(failedUrls.join("
 "));
         addLog("ব্যর্থ লিংকগুলো ক্লিপবোর্ডে কপি হয়েছে।", "ok");
-      } catch {
-        alert(failedUrls.join("
-"));
+      } catch (e) {
+        addLog("ক্লিপবোর্ডে কপি করা যায়নি।", "err");
       }
     });
 
@@ -665,10 +675,10 @@
       latestZipBlob = null;
       summaryBar.style.display = "none";
       failedSection.style.display = "none";
-      fileListEl.innerHTML = `<span style="color: var(--muted); font-size: 0.86rem;">এখনও কোনো ফাইল সংগ্রহ করা হয়নি।</span>`;
+      fileListEl.innerHTML = '<span style="color: var(--muted); font-size: 0.86rem;">এখনও কোনো ফাইল সংগ্রহ করা হয়নি।</span>';
       shareAllBtn.disabled = true;
       shareZipBtn.disabled = true;
-      logBox.innerHTML = "";
+      resetLog();
       statusText.textContent = "সবকিছু ক্লিয়ার করা হয়েছে।";
     });
   </script>
