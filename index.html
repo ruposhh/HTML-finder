@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>HTML Collector to ZIP & Share</title>
+  <link rel="manifest" href="manifest.json" />
+  <meta name="theme-color" content="#0f172a" />
+  <link rel="icon" href="icon-192.png" />
   <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
   <style>
     :root {
@@ -233,6 +236,10 @@
     .det-bar { height: 8px; background: var(--subcard); border: 1px solid var(--border); border-radius: 6px; margin-top: 12px; overflow: hidden; }
     #detBarFill { height: 100%; width: 0; background: var(--accent); transition: width 0.3s ease; }
     #detCard input[type="file"] { width: 100%; color: var(--muted); font-size: 0.85rem; }
+    .job-item { background: var(--subcard); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin-top: 10px; font-size: 0.86rem; }
+    .job-item .job-bar { height: 6px; background: var(--card); border-radius: 6px; margin: 8px 0; overflow: hidden; }
+    .job-item .job-bar > div { height: 100%; background: var(--accent); transition: width 0.3s ease; }
+    #jobCard input[type="file"] { width: 100%; color: var(--muted); font-size: 0.85rem; }
   </style>
 </head>
 <body>
@@ -304,6 +311,38 @@
           <button id="copyFailedBtn" type="button" class="btn-sm" style="background:#334155;">Copy Failed URLs</button>
         </div>
       </div>
+    </div>
+
+    <div class="card" id="jobCard">
+      <h1>ব্যাকগ্রাউন্ড কাজ (Server)</h1>
+      <p class="sub">
+        সব লিংক একবারে Server-এ পাঠিয়ে দিন। এরপর অ্যাপ, পেজ, এমনকি ইন্টারনেটও বন্ধ করে দিতে পারবেন, কাজ Server-এ চলতে থাকবে। শেষ হলে নোটিফিকেশন আসবে, তারপর এখান থেকে ZIP নামান। (Backend URL ও Token উপরের More Options-এ দিন।)
+      </p>
+      <label for="jobType">কাজের ধরন</label>
+      <select id="jobType">
+        <option value="details">Details সংগ্রহ (প্রোফাইল লিংক থেকে বয়স, মাপ ইত্যাদি)</option>
+        <option value="names">নাম সংগ্রহ (actress list পেজ থেকে শুধু নাম ও প্রোফাইল লিংক)</option>
+      </select>
+      <label for="jobFile" style="margin-top:10px;">লিংকের ফাইল (.txt, প্রতি লাইনে একটি লিংক)</label>
+      <input type="file" id="jobFile" accept=".txt,text/plain" />
+      <label for="jobPaste" style="margin-top:10px;">অথবা লিংক এখানে পেস্ট করুন</label>
+      <textarea id="jobPaste" style="min-height:70px;" placeholder="https://..."></textarea>
+      <div class="opt-grid">
+        <div>
+          <label for="jobLabel">কাজের নাম (ঐচ্ছিক)</label>
+          <input type="text" id="jobLabel" placeholder="যেমন: Pornhub বাকি অংশ" />
+        </div>
+        <div>
+          <label id="jobSkipWrap" style="display:flex;gap:8px;align-items:flex-start;margin-top:22px;"><input type="checkbox" id="jobSkip" checked /> একই actress-এর যথেষ্ট তথ্য আগের সাইটে পেলে বাকি সাইট বাদ দিন</label>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="jobSendBtn" type="button" class="btn-primary">Server-এ পাঠান ও শুরু করুন</button>
+        <button id="jobPushBtn" type="button" class="btn-secondary">নোটিফিকেশন চালু করুন</button>
+        <button id="jobRefreshBtn" type="button" class="btn-secondary">রিফ্রেশ</button>
+      </div>
+      <div id="jobStatus" class="status">লিংক দিয়ে "Server-এ পাঠান" চাপুন।</div>
+      <div id="jobList"></div>
     </div>
 
     <div class="card" id="detCard">
@@ -952,6 +991,192 @@
     if (urls.length) el.status.textContent = "আগের কাজ পাওয়া গেছে: " + results.size + "/" + urls.length + " শেষ। 'শুরু / চালিয়ে যান' চাপুন।";
   })();
 })();
+  </script>
+
+  <script>
+  (() => {
+    const $ = (id) => document.getElementById(id);
+    const el = { type: $("jobType"), file: $("jobFile"), paste: $("jobPaste"), label: $("jobLabel"), skip: $("jobSkip"), skipWrap: $("jobSkipWrap"),
+      send: $("jobSendBtn"), push: $("jobPushBtn"), refresh: $("jobRefreshBtn"), status: $("jobStatus"), list: $("jobList") };
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const hostOf = (u) => { try { return new URL(u).hostname; } catch { return ""; } };
+    function keyOf(u) {
+      try {
+        const parts = new URL(u).pathname.split("/").filter(Boolean);
+        let k = parts[parts.length - 1] || "";
+        if (k === "pornstar" && parts.length > 1) k = parts[parts.length - 2];
+        return decodeURIComponent(k).toLowerCase().replace(/\.pornstar$/, "");
+      } catch { return u; }
+    }
+
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+
+    async function api(path, opts) {
+      opts = opts || {};
+      const headers = {};
+      if (opts.body) headers["Content-Type"] = "application/json";
+      const t = apiTokenInput.value.trim();
+      if (t) headers["x-api-token"] = t;
+      const r = await fetch(getApiBase() + path, { method: opts.method || "GET", headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || "HTTP " + r.status);
+      return data;
+    }
+    async function wake() {
+      for (let i = 0; i < 14; i++) {
+        const ac = new AbortController();
+        const tm = setTimeout(() => ac.abort(), 15000);
+        try { const r = await fetch(getApiBase() + "/api/health", { signal: ac.signal }); if (r.ok) return true; } catch { /* sleeping */ } finally { clearTimeout(tm); }
+        el.status.textContent = "Server জেগে উঠছে, একটু অপেক্ষা করুন... (" + (i + 1) + "/14)";
+        await sleep(5000);
+      }
+      return false;
+    }
+    function parseUrls(text) {
+      const out = [], seen = new Set();
+      for (const line of String(text || "").split(/\r?\n/)) {
+        const u = line.trim();
+        if (/^https?:\/\/\S+$/i.test(u) && !seen.has(u)) { seen.add(u); out.push(u); }
+      }
+      return out;
+    }
+
+    el.type.addEventListener("change", () => { el.skipWrap.style.display = el.type.value === "details" ? "flex" : "none"; });
+
+    el.send.addEventListener("click", async () => {
+      if (!getApiBase()) { el.status.textContent = "আগে উপরে More Options-এ Backend URL দিন।"; return; }
+      let urls = parseUrls(el.paste.value);
+      const f = el.file.files && el.file.files[0];
+      if (f) { const more = parseUrls(await f.text()); const set = new Set(urls); for (const u of more) if (!set.has(u)) { set.add(u); urls.push(u); } }
+      if (!urls.length) { el.status.textContent = "কোনো সঠিক লিংক পাওয়া যায়নি।"; return; }
+      el.send.disabled = true;
+      try {
+        el.status.textContent = "Server চেক করা হচ্ছে...";
+        if (!(await wake())) { el.status.textContent = "Server সাড়া দিচ্ছে না। Backend URL ঠিক আছে কিনা দেখুন।"; return; }
+        el.status.textContent = urls.length + "টি লিংক পাঠানো হচ্ছে... (ইন্টারনেট বন্ধ করবেন না)";
+        const label = el.label.value.trim() || (f ? f.name.replace(/\.[^.]+$/, "") : "");
+        const d = await api("/api/jobs", { method: "POST", body: { type: el.type.value, urls, skipEnough: el.skip.checked, label } });
+        el.paste.value = ""; el.file.value = ""; el.label.value = "";
+        let msg = "✓ Server " + d.accepted + "টি লিংক পেয়েছে। এখন অ্যাপ ও ইন্টারনেট বন্ধ করলেও কাজ চলবে।";
+        if (!d.persistent) msg += " ⚠ GitHub সেভ চালু নেই, Server রিস্টার্ট হলে ফল মুছে যেতে পারে।";
+        else if (!d.saved) msg += " ⚠ GitHub-এ প্রাথমিক সেভ হয়নি, Token/Repo ঠিক আছে কিনা দেখুন।";
+        el.status.textContent = msg;
+        await load();
+      } catch (e) {
+        el.status.textContent = "পাঠানো যায়নি: " + e.message + " (Server লিংক পেয়েছে এই লেখা না দেখা পর্যন্ত ইন্টারনেট বন্ধ করবেন না)";
+      } finally { el.send.disabled = false; }
+    });
+
+    // ---------- notifications ----------
+    const b64ToBytes = (b64) => {
+      const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+      const raw = atob((b64 + pad).replace(/-/g, "+").replace(/_/g, "/"));
+      return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+    };
+    async function enablePush(quiet) {
+      try {
+        if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) { if (!quiet) el.status.textContent = "এই ব্রাউজারে নোটিফিকেশন সাপোর্ট নেই। Chrome-এ খুলুন।"; return; }
+        if (!quiet && Notification.permission !== "granted") {
+          const p = await Notification.requestPermission();
+          if (p !== "granted") { el.status.textContent = "নোটিফিকেশনের অনুমতি দেওয়া হয়নি।"; return; }
+        }
+        if (Notification.permission !== "granted") return;
+        const k = await api("/api/push/key");
+        if (!k.enabled || !k.key) { if (!quiet) el.status.textContent = "Server-এ নোটিফিকেশন চালু নেই (web-push প্যাকেজ বা Token দেখুন)।"; return; }
+        const reg = await navigator.serviceWorker.ready;
+        let sub = await reg.pushManager.getSubscription();
+        if (sub && localStorage.getItem("collector_vapid") !== k.key) { await sub.unsubscribe(); sub = null; }
+        if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(k.key) });
+        localStorage.setItem("collector_vapid", k.key);
+        await api("/api/push/subscribe", { method: "POST", body: { subscription: sub.toJSON() } });
+        if (!quiet) el.status.textContent = "✓ নোটিফিকেশন চালু হয়েছে।";
+      } catch (e) { if (!quiet) el.status.textContent = "নোটিফিকেশন চালু করা যায়নি: " + e.message; }
+    }
+    el.push.addEventListener("click", () => enablePush(false));
+
+    // ---------- job list ----------
+    const STATUS = { queued: "লাইনে আছে", running: "চলছে", done: "শেষ", stopped: "থামানো" };
+    function btn(text, cls, fn) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "btn-sm"; b.textContent = text;
+      if (cls) b.style.background = cls;
+      b.addEventListener("click", async () => { b.disabled = true; try { await fn(); } catch (e) { el.status.textContent = e.message; } b.disabled = false; });
+      return b;
+    }
+    function render(jobs) {
+      el.list.innerHTML = "";
+      if (!jobs.length) { const d = document.createElement("div"); d.className = "status"; d.textContent = "এখনও কোনো কাজ নেই।"; el.list.appendChild(d); return; }
+      for (const j of jobs) {
+        const box = document.createElement("div"); box.className = "job-item";
+        const t = document.createElement("strong"); t.textContent = j.label;
+        const sub = document.createElement("span"); sub.className = "file-meta";
+        sub.textContent = (j.type === "names" ? "নাম সংগ্রহ" : "Details") + " • " + STATUS[j.status] + " • " + new Date(j.createdAt).toLocaleString("bn-BD");
+        const bar = document.createElement("div"); bar.className = "job-bar";
+        const fill = document.createElement("div"); fill.style.width = (j.total ? Math.min(100, (j.done / j.total) * 100) : 0) + "%"; bar.appendChild(fill);
+        const cnt = document.createElement("div");
+        cnt.textContent = "শেষ " + j.done + "/" + j.total + " • সফল " + j.ok + " • ব্যর্থ " + j.fail + (j.skipped ? " • বাদ " + j.skipped : "");
+        const acts = document.createElement("div"); acts.className = "actions"; acts.style.marginTop = "8px";
+        if (j.ok || j.fail) { acts.appendChild(btn("ZIP ডাউনলোড", "", () => getZip(j, false))); acts.appendChild(btn("ZIP Share", "#334155", () => getZip(j, true))); }
+        if (j.status === "running" || j.status === "queued") acts.appendChild(btn("থামান", "#b45309", async () => { await api("/api/jobs/" + j.id + "/stop", { method: "POST" }); await load(); }));
+        if (j.status === "stopped") acts.appendChild(btn("চালু করুন", "", async () => { await api("/api/jobs/" + j.id + "/resume", { method: "POST" }); await load(); }));
+        if ((j.status === "done" || j.status === "stopped") && j.fail) acts.appendChild(btn("ব্যর্থগুলো আবার", "#334155", async () => { const r = await api("/api/jobs/" + j.id + "/retry", { method: "POST" }); el.status.textContent = r.requeued + "টি ব্যর্থ লিংক আবার লাইনে।"; await load(); }));
+        if (j.status !== "running") acts.appendChild(btn("মুছুন", "#b91c1c", async () => { if (!confirm("কাজটি ও তার ফল মুছে ফেলবেন? (ZIP আগে নামিয়ে নিন)")) return; await api("/api/jobs/" + j.id, { method: "DELETE" }); await load(); }));
+        box.append(t, sub, bar, cnt, acts);
+        if (j.status === "running" && j.log && j.log.length) {
+          const pre = document.createElement("pre"); pre.className = "log"; pre.style.maxHeight = "110px";
+          for (const l of j.log.slice(-6)) { const d = document.createElement("div"); if (l.c) d.className = l.c; d.textContent = l.m; pre.appendChild(d); }
+          box.appendChild(pre);
+        }
+        el.list.appendChild(box);
+      }
+    }
+    let loading = false;
+    async function load() {
+      if (loading || !getApiBase()) return;
+      loading = true;
+      try { const d = await api("/api/jobs"); render(d.jobs); } catch (e) { /* offline or sleeping */ } finally { loading = false; }
+    }
+    el.refresh.addEventListener("click", async () => { if (!getApiBase()) { el.status.textContent = "আগে উপরে More Options-এ Backend URL দিন।"; return; } el.status.textContent = "রিফ্রেশ হচ্ছে..."; await wake(); await load(); el.status.textContent = "হালনাগাদ হয়েছে।"; });
+
+    // ---------- ZIP ----------
+    async function getZip(j, share) {
+      el.status.textContent = "ফল আনা হচ্ছে...";
+      const d = await api("/api/jobs/" + j.id + "/results");
+      const zip = new JSZip();
+      const recs = d.records;
+      const bad = recs.filter((r) => !r.ok).map((r) => r.url + "\t" + r.error).join("\n");
+      let name;
+      if (j.type === "names") {
+        const seen = new Set(), items = [];
+        for (const r of recs) if (r.ok) for (const n of r.names || []) { if (seen.has(n.h)) continue; seen.add(n.h); items.push({ name: n.n, url: n.h, page: r.url }); }
+        zip.file("names.json", JSON.stringify(items));
+        const uniq = [], lower = new Set();
+        for (const i of items) { const k = i.name.toLowerCase(); if (!lower.has(k)) { lower.add(k); uniq.push(i.name); } }
+        zip.file("names.txt", uniq.join("\n"));
+        const blocks = [];
+        for (let i = 0; i < items.length; i += 10) blocks.push(items.slice(i, i + 10).map((x) => x.url).join("\n"));
+        zip.file("profile-links-10-per-block.txt", blocks.join("\n\n") + "\n");
+        zip.file("failed.txt", bad || "none");
+        zip.file("README.txt", "Names: " + items.length + "\nFailed pages: " + (bad ? bad.split("\n").length : 0) + "\n");
+        name = "actress_names_" + items.length + ".zip";
+      } else {
+        const good = recs.filter((r) => r.ok).map((r) => ({ url: r.url, key: keyOf(r.url), site: hostOf(r.url).replace(/^www\./, ""), ...r.details }));
+        for (let i = 0; i < good.length; i += 1000) zip.file("details_" + String(i / 1000 + 1).padStart(3, "0") + ".json", JSON.stringify(good.slice(i, i + 1000)));
+        zip.file("failed.txt", bad || "none");
+        zip.file("README.txt", "Details collected: " + good.length + "\nFailed: " + (bad ? bad.split("\n").length : 0) + "\nSkipped (enough info from another site): " + d.job.skipped + "\n");
+        name = "actress_details_" + good.length + ".zip";
+      }
+      const blob = await zip.generateAsync({ type: "blob" });
+      el.status.textContent = "ZIP তৈরি হয়েছে: " + name;
+      if (share) shareFiles([new File([blob], name, { type: "application/zip" })], name);
+      else downloadBlob(blob, name);
+    }
+
+    load();
+    enablePush(true);
+    setInterval(() => { if (document.visibilityState === "visible") load(); }, 6000);
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") load(); });
+  })();
   </script>
 </body>
 </html>

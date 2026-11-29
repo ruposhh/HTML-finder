@@ -38,7 +38,7 @@ async function tryMode(browser, url, mode, assertUrl, navTimeout) {
     if (status === 404 || status === 410) return { ok: false, error: 'not_found', status, permanent: true };
     const raw = await page.evaluate(pageExtractor);
     const details = normalizeDetails(raw, url);
-    if ((details.fieldCount || 0) < 2) return { ok: false, error: 'no_details_found', status, lines: raw.lineCount };
+    if ((details.fieldCount || 0) < 1) return { ok: false, error: 'no_details_found', status, lines: raw.lineCount };
     return { ok: true, status, mode, finalUrl: page.url(), details };
   } finally {
     await context.close().catch(() => {});

@@ -48,6 +48,9 @@ export function pageExtractor() {
     ['weight', 'Weight', 0],
     ['bust', 'Bust|Bra size|Bra/cup size|Cup size', 0],
     ['measurements', 'Measurements|Breast size|Bust-waist-hip|Bust/waist/hips|Vital statistics', 0],
+    ['breastCm', 'Breast', 0],
+    ['waistCm', 'Waist', 0],
+    ['hipsCm', 'Hips?', 0],
     ['fakeBoobs', 'Fake boobs|Fake tits\\??|Implants', 1],
     ['boobs', 'Boobs|Breast type|Breasts', 0],
     ['butt', 'Butt', 0],
@@ -127,7 +130,17 @@ export function pageExtractor() {
     }
   }
   // a real details block has several labels close together; lone hits (menus, footers) are dropped
-  out.pairs = found.filter((p) => p.j || found.some((q) => q !== p && (q.j || Math.abs(q.li - p.li) <= 10)));
+  const loneOk = (p) => ['age', 'born', 'height', 'weight', 'measurements', 'bust', 'breastCm', 'waistCm', 'hipsCm'].includes(p.k) && p.value.length <= 40 && /\d/.test(p.value) && !/\+/.test(p.value) && (p.k !== 'age' || /^\d{2}(\s*(years?( old)?|y\.?o\.?))?$/i.test(p.value));
+  out.pairs = found.filter((p) => p.j || found.some((q) => q !== p && (q.j || Math.abs(q.li - p.li) <= 10)) || loneOk(p));
+  // jav.guru style: height and cup shown as separate small tags ("163 cm", "G-Cup") without a label
+  if (!out.pairs.some((p) => p.k === 'height')) {
+    const hl = lines.slice(0, 400).find((l) => /^(1[2-9]\d|20\d)\s*cm$/i.test(l));
+    if (hl) out.pairs.push({ k: 'height', label: 'Height', value: hl, li: 0 });
+  }
+  if (!out.pairs.some((p) => p.k === 'bust')) {
+    const cl = lines.slice(0, 400).map((l) => /^([A-K])[ -]?Cup$/i.exec(l)).find(Boolean);
+    if (cl) out.pairs.push({ k: 'cup', label: 'Cup', value: cl[1].toUpperCase(), li: 0 });
+  }
 
   // studios / paysites: a heading such as "Filmed For 4 Paysites:" or "Featured in:" followed by links
   const headRe = /^\s*(Filmed for \d+ (?:pay)?sites?|Featured in|Paysites|Studios|Networks?)\s*:?\s*$/i;
@@ -264,7 +277,9 @@ export function normalizeDetails(raw, url) {
   }
   if (first.age && !d.age) { const a = parseAge(first.age); if (a) d.age = a; }
 
-  const place = first.birthplace || first.from || '';
+  let place = first.birthplace || first.from || '';
+  if (place.length > 60 || /:/.test(place)) place = '';
+  if (first.country && (first.country.length > 40 || /:/.test(first.country))) first.country = '';
   if (place) d.birthplace = place.replace(/\s*,\s*Unknown.*$/i, '').slice(0, 100);
   let country = first.country ? countryName(first.country) : '';
   if (/^(american|british|english|czech|russian|german|french|italian|spanish|hungarian|ukrainian|polish|canadian|australian|brazilian|colombian|japanese|korean|chinese|indian)$/i.test(country)) { d.nationality = first.country; country = ''; }
@@ -286,6 +301,12 @@ export function normalizeDetails(raw, url) {
   const mm = parseMeasure(first.measurements) || parseMeasure(first.bust);
   if (mm) d.measurements = mm;
   if (!d.measurements && first.bust) { const c = /(\d{2,3})\s*([A-K]{1,3})\b/.exec(first.bust); if (c) d.measurements = { raw: first.bust.slice(0, 40), bustIn: +c[1], cup: c[2] }; }
+  if (!d.measurements) {
+    const cm = (v) => { const m = /(\d{2,3})(?:\.\d+)?\s*cm/i.exec(String(v || '')); return m && +m[1] >= 40 && +m[1] <= 160 ? +m[1] : null; };
+    const b = cm(first.breastCm), w = cm(first.waistCm), hp = cm(first.hipsCm);
+    if (b || w || hp) { d.measurements = { raw: 'B' + (b || '?') + '-W' + (w || '?') + '-H' + (hp || '?') + ' cm' }; if (b) d.measurements.bustCm = b; if (w) d.measurements.waistCm = w; if (hp) d.measurements.hipsCm = hp; }
+  }
+  if (first.cup && /^[A-K]$/.test(first.cup)) { d.measurements = d.measurements || { raw: first.cup + ' cup' }; if (!d.measurements.cup) d.measurements.cup = first.cup; }
   if (first.fakeBoobs) { const v = yesNo(first.fakeBoobs); if (v !== null) d.boobs = v ? 'enhanced' : 'natural'; }
   else if (first.boobs) d.boobs = /natural/i.test(first.boobs) ? 'natural' : /fake|enhanc|implant|silicone/i.test(first.boobs) ? 'enhanced' : first.boobs.slice(0, 20).toLowerCase();
   if (first.butt) d.butt = first.butt.slice(0, 20).toLowerCase();
