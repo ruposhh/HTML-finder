@@ -229,6 +229,10 @@
 
     .ok { color: var(--success); }
     .err { color: var(--error); }
+
+    .det-bar { height: 8px; background: var(--subcard); border: 1px solid var(--border); border-radius: 6px; margin-top: 12px; overflow: hidden; }
+    #detBarFill { height: 100%; width: 0; background: var(--accent); transition: width 0.3s ease; }
+    #detCard input[type="file"] { width: 100%; color: var(--muted); font-size: 0.85rem; }
   </style>
 </head>
 <body>
@@ -300,6 +304,47 @@
           <button id="copyFailedBtn" type="button" class="btn-sm" style="background:#334155;">Copy Failed URLs</button>
         </div>
       </div>
+    </div>
+
+    <div class="card" id="detCard">
+      <h1>Actress Details Collector</h1>
+      <p class="sub">
+        পুরো পেজ নয়, শুধু details (বয়স, জন্মস্থান/দেশ, height, weight, মাপ, hair, eyes, স্টুডিও) সংগ্রহ করে। ছবি, স্টাইল, ভিডিও লোড হয় না, তাই হালকা ও দ্রুত। ফল সেভ থাকে, বন্ধ করে আবার খুললে বাকি থেকে চালু হবে।
+      </p>
+      <label for="detFile">লিংকের ফাইল (.txt, প্রতি লাইনে একটি লিংক)</label>
+      <input type="file" id="detFile" accept=".txt,text/plain" />
+      <label for="detPaste" style="margin-top:10px;">অথবা কিছু লিংক এখানে পেস্ট করুন</label>
+      <textarea id="detPaste" style="min-height:70px;" placeholder="https://www.pornhub.com/pornstar/lana-rhoades"></textarea>
+      <div class="opt-grid">
+        <div>
+          <label for="detBatch">একবারে কয়টা লিংক (১-১০)</label>
+          <input type="text" id="detBatch" value="5" inputmode="numeric" />
+        </div>
+        <div>
+          <label style="display:flex;gap:8px;align-items:flex-start;margin-top:22px;"><input type="checkbox" id="detSkip" checked /> একই actress-এর যথেষ্ট তথ্য আগের সাইটে পেলে বাকি সাইট বাদ দিন</label>
+        </div>
+      </div>
+      <div class="actions">
+        <button id="detLoadBtn" type="button" class="btn-secondary">লিংক যোগ করুন</button>
+        <button id="detStartBtn" type="button" class="btn-primary">শুরু / চালিয়ে যান</button>
+        <button id="detStopBtn" type="button" class="btn-secondary" disabled>থামান</button>
+        <button id="detRetryBtn" type="button" class="btn-secondary">ব্যর্থগুলো আবার</button>
+      </div>
+      <div class="actions">
+        <button id="detZipBtn" type="button" class="btn-primary">Details ZIP Download</button>
+        <button id="detShareBtn" type="button" class="btn-secondary">ZIP Share করুন</button>
+        <button id="detClearBtn" type="button" class="btn-secondary">সব মুছুন</button>
+      </div>
+      <div class="det-bar"><div id="detBarFill"></div></div>
+      <div id="detStatus" class="status">লিংক যোগ করে "শুরু" চাপুন।</div>
+      <div class="summary-bar">
+        <span class="badge" id="detTotal">মোট: 0</span>
+        <span class="badge ok" id="detOk">সফল: 0</span>
+        <span class="badge err" id="detFail">ব্যর্থ: 0</span>
+        <span class="badge" id="detSkipped">বাদ: 0</span>
+        <span class="badge" id="detEta">বাকি সময়: -</span>
+      </div>
+      <pre id="detLog" class="log">লগ এখানে...</pre>
     </div>
 
     <div class="card">
@@ -589,6 +634,324 @@
       shareAllBtn.disabled = true; shareZipBtn.disabled = true; downloadZipBtn.disabled = true; resetLog();
       statusText.textContent = "সবকিছু ক্লিয়ার করা হয়েছে।";
     });
+  </script>
+  <script>
+// ===== Actress Details Collector (light mode): runs after the main collector script =====
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const el = {
+    file: $("detFile"), paste: $("detPaste"), batch: $("detBatch"), skip: $("detSkip"),
+    load: $("detLoadBtn"), start: $("detStartBtn"), stop: $("detStopBtn"), retry: $("detRetryBtn"),
+    zip: $("detZipBtn"), share: $("detShareBtn"), clear: $("detClearBtn"),
+    bar: $("detBarFill"), status: $("detStatus"), total: $("detTotal"), ok: $("detOk"), fail: $("detFail"),
+    skipped: $("detSkipped"), eta: $("detEta"), log: $("detLog"),
+  };
+  const PERMANENT = new Set(["blocked_by_site", "not_found", "no_details_found", "bad_url"]);
+  const results = new Map();   // url -> { url, ok, details?, error?, mode?, finalUrl? }
+  const attempts = new Map();  // url -> tries for temporary errors
+  const skippedSet = new Set();
+  const have = new Map();      // actress key -> { h, m, b, c } what we already know from other sites
+  let urls = [];
+  let running = false;
+  let wakeLock = null;
+  let lastZip = null;
+  let startedAt = 0, doneAtStart = 0;
+
+  // ---------- storage (IndexedDB, falls back to memory) ----------
+  let db = null;
+  const openDb = () => new Promise((res) => {
+    try {
+      const r = indexedDB.open("details_collector_v1", 1);
+      r.onupgradeneeded = () => { r.result.createObjectStore("r", { keyPath: "url" }); r.result.createObjectStore("meta", { keyPath: "k" }); };
+      r.onsuccess = () => { db = r.result; res(); };
+      r.onerror = () => res();
+    } catch { res(); }
+  });
+  const dbDo = (store, mode, fn) => new Promise((res) => {
+    if (!db) return res(null);
+    try {
+      const tx = db.transaction(store, mode);
+      const out = fn(tx.objectStore(store));
+      tx.oncomplete = () => res(out && out.result !== undefined ? out.result : true);
+      tx.onerror = tx.onabort = () => res(null);
+    } catch { res(null); }
+  });
+  const saveResults = (items) => dbDo("r", "readwrite", (s) => { items.forEach((i) => s.put(i)); });
+  const saveUrls = () => dbDo("meta", "readwrite", (s) => { s.put({ k: "urls", v: urls }); });
+  const loadAll = async () => {
+    const all = await dbDo("r", "readonly", (s) => s.getAll());
+    if (Array.isArray(all)) all.forEach((r) => results.set(r.url, r));
+    const m = await dbDo("meta", "readonly", (s) => s.get("urls"));
+    if (m && Array.isArray(m.v)) urls = m.v;
+  };
+  const wipe = async () => { await dbDo("r", "readwrite", (s) => { s.clear(); }); await dbDo("meta", "readwrite", (s) => { s.clear(); }); };
+
+  // ---------- helpers ----------
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const logLines = [];
+  function log(msg, type) {
+    logLines.push([new Date().toLocaleTimeString(), msg, type || ""]);
+    if (logLines.length > 40) logLines.shift();
+    el.log.innerHTML = "";
+    for (const [t, m, c] of logLines) {
+      const d = document.createElement("div");
+      if (c) d.className = c;
+      d.textContent = "[" + t + "] " + m;
+      el.log.appendChild(d);
+    }
+    el.log.scrollTop = el.log.scrollHeight;
+  }
+  const hostOf = (u) => { try { return new URL(u).hostname; } catch { return ""; } };
+  function keyOf(u) {
+    try {
+      const parts = new URL(u).pathname.split("/").filter(Boolean);
+      let k = parts[parts.length - 1] || "";
+      if (k === "pornstar" && parts.length > 1) k = parts[parts.length - 2];
+      return decodeURIComponent(k).toLowerCase().replace(/\.pornstar$/, "");
+    } catch { return u; }
+  }
+  function noteHave(u, d) {
+    const k = keyOf(u);
+    const h = have.get(k) || { h: false, m: false, b: false, c: false };
+    if (d.heightCm) h.h = true;
+    if (d.measurements) h.m = true;
+    if (d.birthDate || d.age) h.b = true;
+    if (d.country || d.birthplace) h.c = true;
+    have.set(k, h);
+  }
+  const enough = (u) => { const h = have.get(keyOf(u)); return !!(h && h.h && h.m && h.b && h.c); };
+  function rebuildHave() {
+    have.clear();
+    for (const r of results.values()) if (r.ok && r.details) noteHave(r.url, r.details);
+  }
+  const wantsSkip = (u) => el.skip.checked && !/definebabe\.com$/.test(hostOf(u)) && enough(u);
+  const counts = () => {
+    let ok = 0, fail = 0;
+    for (const r of results.values()) r.ok ? ok++ : fail++;
+    return { ok, fail };
+  };
+  function refresh() {
+    const { ok, fail } = counts();
+    const total = urls.length;
+    const pending = Math.max(0, total - results.size - skippedSet.size);
+    el.total.textContent = "মোট: " + total;
+    el.ok.textContent = "সফল: " + ok;
+    el.fail.textContent = "ব্যর্থ: " + fail;
+    el.skipped.textContent = "বাদ: " + skippedSet.size;
+    const done = results.size + skippedSet.size;
+    el.bar.style.width = (total ? Math.min(100, (done / total) * 100) : 0) + "%";
+    if (running && startedAt) {
+      const n = done - doneAtStart;
+      const per = n > 0 ? (Date.now() - startedAt) / n : 0;
+      const mins = per ? Math.round((per * pending) / 60000) : 0;
+      el.eta.textContent = "বাকি সময়: " + (per ? (mins >= 60 ? Math.floor(mins / 60) + " ঘণ্টা " + (mins % 60) + " মি" : mins + " মি") : "-");
+    }
+  }
+  const base = () => (typeof getApiBase === "function" ? getApiBase() : "");
+  const tokenHeader = () => {
+    const t = typeof apiTokenInput !== "undefined" ? apiTokenInput.value.trim() : "";
+    return t ? { "x-api-token": t } : {};
+  };
+
+  // ---------- server calls ----------
+  async function wakeServer() {
+    for (let i = 0; i < 14; i++) {
+      const ac = new AbortController();
+      const tm = setTimeout(() => ac.abort(), 15000);
+      try {
+        const r = await fetch(base() + "/api/health", { signal: ac.signal });
+        if (r.ok) return true;
+      } catch { /* sleeping */ } finally { clearTimeout(tm); }
+      el.status.textContent = "Server জেগে উঠছে, একটু অপেক্ষা করুন... (" + (i + 1) + "/14)";
+      await sleep(5000);
+    }
+    return false;
+  }
+  // returns { results } or { fatal: "message" }
+  async function callApi(batch) {
+    let netFails = 0, busy = 0;
+    while (running) {
+      const ac = new AbortController();
+      const tm = setTimeout(() => ac.abort(), 120000);
+      try {
+        const r = await fetch(base() + "/api/details", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...tokenHeader() },
+          body: JSON.stringify({ urls: batch }),
+          signal: ac.signal,
+        });
+        const data = await r.json().catch(() => ({}));
+        if (r.status === 503) {
+          if (++busy > 12) return { fatal: "Server অনেকক্ষণ ব্যস্ত। কিছুক্ষণ পরে আবার চালু করুন।" };
+          el.status.textContent = "Server ব্যস্ত, ৬ সেকেন্ড পর আবার...";
+          await sleep(6000); continue;
+        }
+        if (r.status === 429) { log("Request limit: ৬৫ সেকেন্ড অপেক্ষা...", "err"); await sleep(65000); continue; }
+        if (r.status === 401) return { fatal: "Backend Access Token ভুল বা দেওয়া হয়নি। More Options-এ Token দিন।" };
+        if (r.status === 400) return { fatal: data.error || "Request ঠিক নয়। ব্যাচ সাইজ কমান।" };
+        if (!r.ok) throw new Error(data.error || "HTTP " + r.status);
+        if (!Array.isArray(data.results)) throw new Error("Response ঠিক নয়");
+        return { results: data.results };
+      } catch (e) {
+        if (!running) return { results: [] };
+        netFails++;
+        const wait = Math.min(60, 5 * Math.pow(2, netFails - 1));
+        log("Server সংযোগ সমস্যা (" + (e.name === "AbortError" ? "timeout" : e.message) + "), " + wait + " সেকেন্ড পর আবার...", "err");
+        if (netFails >= 6) return { fatal: "Server-এ বারবার সংযোগ হচ্ছে না। Render dashboard-এ service চালু আছে কিনা দেখুন, তারপর আবার চালু করুন।" };
+        el.status.textContent = "সংযোগ সমস্যা, " + wait + " সেকেন্ড পর আবার...";
+        await sleep(wait * 1000);
+        await wakeServer();
+      } finally { clearTimeout(tm); }
+    }
+    return { results: [] };
+  }
+
+  // ---------- main loop ----------
+  function nextBatch(size) {
+    const out = [];
+    for (const u of urls) {
+      if (out.length >= size) break;
+      if (results.has(u) || skippedSet.has(u)) continue;
+      if (wantsSkip(u)) { skippedSet.add(u); continue; }
+      out.push(u);
+    }
+    return out;
+  }
+  async function run() {
+    if (running) return;
+    if (!urls.length) { el.status.textContent = "আগে লিংক যোগ করুন।"; return; }
+    running = true;
+    el.start.disabled = true; el.stop.disabled = false;
+    skippedSet.clear();
+    rebuildHave();
+    try { if (navigator.wakeLock) wakeLock = await navigator.wakeLock.request("screen"); } catch { /* optional */ }
+    el.status.textContent = "Server চেক করা হচ্ছে...";
+    if (!(await wakeServer())) {
+      el.status.textContent = "Server সাড়া দিচ্ছে না। Backend URL ঠিক আছে কিনা দেখুন।";
+      return finish();
+    }
+    log("Server প্রস্তুত।", "ok");
+    startedAt = Date.now();
+    doneAtStart = results.size + skippedSet.size;
+    let size = Math.max(1, Math.min(10, parseInt(el.batch.value, 10) || 5));
+    while (running) {
+      const batch = nextBatch(size);
+      if (!batch.length) break;
+      el.status.textContent = "সংগ্রহ চলছে... (" + (results.size + skippedSet.size) + "/" + urls.length + ")";
+      const resp = await callApi(batch);
+      if (resp.fatal) { el.status.textContent = resp.fatal; log(resp.fatal, "err"); break; }
+      const toSave = [];
+      let rateLimited = false;
+      for (const r of resp.results) {
+        const u = r.url;
+        if (!u) continue;
+        if (r.ok && r.details) {
+          const rec = { url: u, ok: true, mode: r.mode, finalUrl: r.finalUrl, details: r.details };
+          results.set(u, rec); toSave.push(rec); noteHave(u, r.details);
+          log((r.details.name || keyOf(u)) + " (" + hostOf(u).replace(/^www\./, "") + ") ✓ " + r.details.fieldCount + " তথ্য", "ok");
+        } else {
+          const t = (attempts.get(u) || 0) + 1;
+          attempts.set(u, t);
+          const temporary = !PERMANENT.has(r.error) && t < 3;
+          if (r.error === "rate_limited") rateLimited = true;
+          if (temporary) { log(keyOf(u) + ": " + r.error + " (আবার চেষ্টা হবে)"); continue; }
+          const rec = { url: u, ok: false, error: r.error || "unknown", message: r.message || "" };
+          results.set(u, rec); toSave.push(rec);
+          log(keyOf(u) + " (" + hostOf(u).replace(/^www\./, "") + ") ✗ " + rec.error, "err");
+        }
+      }
+      if (toSave.length) await saveResults(toSave);
+      refresh();
+      if (rateLimited) { log("সাইট ধীরে যেতে বলছে, ৯০ সেকেন্ড বিরতি...", "err"); await sleep(90000); }
+    }
+    const { ok, fail } = counts();
+    if (running) el.status.textContent = "শেষ! সফল " + ok + ", ব্যর্থ " + fail + ", বাদ " + skippedSet.size + "। এবার ZIP ডাউনলোড করুন।";
+    finish();
+  }
+  function finish() {
+    running = false;
+    el.start.disabled = false; el.stop.disabled = true;
+    try { if (wakeLock) wakeLock.release(); } catch { /* ignore */ }
+    wakeLock = null;
+    refresh();
+  }
+
+  // ---------- buttons ----------
+  function addUrls(text) {
+    const set = new Set(urls);
+    let added = 0;
+    for (const line of String(text || "").split(/\r?\n/)) {
+      const u = line.trim();
+      if (/^https?:\/\/\S+$/i.test(u) && !set.has(u)) { set.add(u); urls.push(u); added++; }
+    }
+    return added;
+  }
+  el.load.addEventListener("click", async () => {
+    let added = addUrls(el.paste.value);
+    el.paste.value = "";
+    const f = el.file.files && el.file.files[0];
+    if (f) { added += addUrls(await f.text()); el.file.value = ""; }
+    await saveUrls();
+    refresh();
+    el.status.textContent = added + "টি নতুন লিংক যোগ হয়েছে। মোট " + urls.length + "। এবার 'শুরু' চাপুন।";
+    log(added + "টি লিংক যোগ।", "ok");
+  });
+  el.start.addEventListener("click", run);
+  el.stop.addEventListener("click", () => { running = false; el.status.textContent = "থামানো হচ্ছে (চলমান ব্যাচ শেষ হলে)..."; });
+  el.retry.addEventListener("click", async () => {
+    let n = 0;
+    for (const [u, r] of [...results]) if (!r.ok && r.error !== "blocked_by_site") { results.delete(u); attempts.delete(u); n++; }
+    await rewriteAll();
+    refresh();
+    el.status.textContent = n + "টি ব্যর্থ লিংক আবার লাইনে। 'শুরু' চাপুন।";
+  });
+  async function rewriteAll() {
+    await dbDo("r", "readwrite", (s) => { s.clear(); });
+    await saveResults([...results.values()]);
+  }
+  async function buildZip() {
+    const zip = new JSZip();
+    const good = [...results.values()].filter((r) => r.ok).map((r) => ({ url: r.url, key: keyOf(r.url), site: hostOf(r.url).replace(/^www\./, ""), ...r.details }));
+    const per = 1000;
+    for (let i = 0; i < good.length; i += per) zip.file("details_" + String(i / per + 1).padStart(3, "0") + ".json", JSON.stringify(good.slice(i, i + per)));
+    const bad = [...results.values()].filter((r) => !r.ok).map((r) => r.url + "\t" + r.error).join("\n");
+    zip.file("failed.txt", bad || "none");
+    zip.file("README.txt", "Details collected: " + good.length + "\nFailed: " + (bad ? bad.split("\n").length : 0) + "\nSkipped (enough info from another site): " + skippedSet.size + "\n");
+    return zip.generateAsync({ type: "blob" });
+  }
+  el.zip.addEventListener("click", async () => {
+    if (!counts().ok && !counts().fail) { el.status.textContent = "ডাউনলোড করার মতো কিছু নেই।"; return; }
+    lastZip = await buildZip();
+    downloadBlob(lastZip, "actress_details_" + counts().ok + ".zip");
+  });
+  el.share.addEventListener("click", async () => {
+    if (!counts().ok && !counts().fail) { el.status.textContent = "শেয়ার করার মতো কিছু নেই।"; return; }
+    lastZip = await buildZip();
+    const name = "actress_details_" + counts().ok + ".zip";
+    shareFiles([new File([lastZip], name, { type: "application/zip" })], name);
+  });
+  el.clear.addEventListener("click", async () => {
+    if (running) { el.status.textContent = "আগে থামান।"; return; }
+    if (!confirm("সব লিংক ও সংগৃহীত details মুছে ফেলবেন? (ZIP আগে ডাউনলোড করে নিন)")) return;
+    results.clear(); attempts.clear(); skippedSet.clear(); have.clear(); urls = [];
+    await wipe();
+    refresh();
+    el.status.textContent = "সব মুছে ফেলা হয়েছে।";
+  });
+  document.addEventListener("visibilitychange", async () => {
+    if (running && document.visibilityState === "visible" && navigator.wakeLock) {
+      try { wakeLock = await navigator.wakeLock.request("screen"); } catch { /* ignore */ }
+    }
+  });
+
+  (async () => {
+    await openDb();
+    await loadAll();
+    rebuildHave();
+    refresh();
+    if (urls.length) el.status.textContent = "আগের কাজ পাওয়া গেছে: " + results.size + "/" + urls.length + " শেষ। 'শুরু / চালিয়ে যান' চাপুন।";
+  })();
+})();
   </script>
 </body>
 </html>

@@ -7,6 +7,7 @@ import ipaddr from 'ipaddr.js';
 import { chromium } from 'playwright';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { collectDetails } from './details.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -20,6 +21,11 @@ const NAV_TIMEOUT = Number(process.env.NAV_TIMEOUT_MS || 30000);
 const MAX_HTML_BYTES = Number(process.env.MAX_HTML_BYTES || 5 * 1024 * 1024);
 const MAX_CONCURRENT = Number(process.env.MAX_CONCURRENT || 1);
 let activeCollects = 0;
+// Details mode (light): small batches, a time budget per request, one shared browser.
+const DETAILS_MAX_URLS = Number(process.env.DETAILS_MAX_URLS || 10);
+const DETAILS_BUDGET_MS = Number(process.env.DETAILS_BUDGET_MS || 75000);
+const DETAILS_DELAY_MS = Number(process.env.DETAILS_DELAY_MS || 350);
+const DETAILS_RATE_LIMIT = Number(process.env.DETAILS_RATE_LIMIT || 600);
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || '').split(',').map(x => x.trim()).filter(Boolean);
 
 app.use(cors({ origin(origin, cb) {
@@ -27,7 +33,8 @@ app.use(cors({ origin(origin, cb) {
   return cb(new Error('এই Origin অনুমোদিত নয়। ALLOWED_ORIGINS সেট করুন।'));
 }}));
 app.use(express.json({ limit: '1mb' }));
-app.use('/api/', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false }));
+app.use('/api/collect', rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: 'draft-7', legacyHeaders: false }));
+app.use('/api/details', rateLimit({ windowMs: 15 * 60 * 1000, limit: DETAILS_RATE_LIMIT, standardHeaders: 'draft-7', legacyHeaders: false }));
 app.use(express.static(__dirname));
 
 function isPublicAddress(address) {
@@ -153,6 +160,63 @@ app.post('/api/collect', async (req, res) => {
   } finally {
     activeCollects--;
     if (browser) await browser.close().catch(() => {});
+  }
+});
+
+// ---------- Details mode: only the profile details (age, birth place, size, hair, studios ...), not the whole page ----------
+let sharedBrowser = null;
+let sharedPages = 0;
+let idleTimer = null;
+async function getBrowser() {
+  if (sharedBrowser && !sharedBrowser.isConnected()) sharedBrowser = null;
+  // restart now and then so memory never grows on the small free plan
+  if (sharedBrowser && sharedPages >= 120) { await sharedBrowser.close().catch(() => {}); sharedBrowser = null; }
+  if (!sharedBrowser) {
+    sharedBrowser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--disable-extensions', '--mute-audio'] });
+    sharedBrowser.on('disconnected', () => { sharedBrowser = null; });
+    sharedPages = 0;
+  }
+  return sharedBrowser;
+}
+function armIdleClose() {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(async () => {
+    if (activeCollects === 0 && sharedBrowser) { await sharedBrowser.close().catch(() => {}); sharedBrowser = null; }
+  }, 120000);
+}
+
+app.post('/api/details', async (req, res) => {
+  if (process.env.API_TOKEN && req.get('x-api-token') !== process.env.API_TOKEN) return res.status(401).json({ error: 'Backend API Token সঠিক নয়।' });
+  const urls = req.body?.urls;
+  if (!Array.isArray(urls) || urls.length === 0) return res.status(400).json({ error: 'কমপক্ষে একটি URL দিন।' });
+  if (urls.length > DETAILS_MAX_URLS) return res.status(400).json({ error: `একবারে সর্বোচ্চ ${DETAILS_MAX_URLS}টি URL দেওয়া যাবে।` });
+  if (urls.some(u => typeof u !== 'string' || u.length > 2048)) return res.status(400).json({ error: 'URL-এর ফরম্যাট বা দৈর্ঘ্য সঠিক নয়।' });
+  if (activeCollects >= MAX_CONCURRENT) return res.status(503).json({ error: 'Server ব্যস্ত আছে। আগের সংগ্রহ শেষ হলে আবার চেষ্টা করুন।' });
+  activeCollects++;
+  const t0 = Date.now();
+  try {
+    const results = [];
+    for (let i = 0; i < urls.length; i++) {
+      if (Date.now() - t0 > DETAILS_BUDGET_MS) { results.push({ ok: false, url: urls[i], error: 'time_budget', skipped: true }); continue; }
+      let r;
+      try {
+        const browser = await getBrowser();
+        sharedPages++;
+        r = await collectDetails(browser, urls[i], { assertUrl: assertPublicUrl, navTimeout: NAV_TIMEOUT > 20000 ? 20000 : NAV_TIMEOUT });
+      } catch (e) {
+        r = { ok: false, url: urls[i], error: 'browser_error', message: String(e.message || e).slice(0, 120) };
+        if (sharedBrowser) { await sharedBrowser.close().catch(() => {}); sharedBrowser = null; }
+      }
+      results.push(r);
+      if (i < urls.length - 1) await new Promise(r2 => setTimeout(r2, DETAILS_DELAY_MS));
+    }
+    res.json({ results, elapsedMs: Date.now() - t0 });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: 'Details সংগ্রহে সমস্যা: ' + e.message });
+  } finally {
+    activeCollects--;
+    armIdleClose();
   }
 });
 
