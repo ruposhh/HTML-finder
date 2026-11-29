@@ -14,7 +14,7 @@ const app = express();
 // Render runs behind a proxy: use the real client IP for rate limiting.
 app.set('trust proxy', 1);
 // Lightweight health check. Must stay BEFORE the rate limiter and independent of scraping.
-app.get('/api/health', (_req, res) => res.status(200).json({ ok: true, service: 'HTML Collector Playwright API', maxUrls: Number(process.env.MAX_URLS || 10) }));
+app.get('/api/health', cors(), (_req, res) => res.status(200).json({ ok: true, service: 'HTML Collector Playwright API', maxUrls: Number(process.env.MAX_URLS || 10) }));
 const PORT = Number(process.env.PORT || 3000);
 const MAX_URLS = Number(process.env.MAX_URLS || 10);
 const NAV_TIMEOUT = Number(process.env.NAV_TIMEOUT_MS || 30000);
