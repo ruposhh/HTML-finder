@@ -141,6 +141,13 @@ export function pageExtractor() {
     const cl = lines.slice(0, 400).map((l) => /^([A-K])[ -]?Cup$/i.exec(l)).find(Boolean);
     if (cl) out.pairs.push({ k: 'cup', label: 'Cup', value: cl[1].toUpperCase(), li: 0 });
   }
+  // jav.guru style: a small tag such as "67 Unique Videos"
+  if (!out.pairs.some((p) => p.k === 'uniqueVideos')) {
+    for (const l of lines.slice(0, 400)) {
+      const m = /^(\d[\d,.]*)\s+unique videos?$/i.exec(l) || /^unique videos?\s*:?\s*(\d[\d,.]*)$/i.exec(l);
+      if (m) { out.pairs.push({ k: 'uniqueVideos', label: 'Unique Videos', value: m[1], li: 0 }); break; }
+    }
+  }
 
   // studios / paysites: a heading such as "Filmed For 4 Paysites:" or "Featured in:" followed by links
   const headRe = /^\s*(Filmed for \d+ (?:pay)?sites?|Featured in|Paysites|Studios|Networks?)\s*:?\s*$/i;
@@ -312,6 +319,7 @@ export function normalizeDetails(raw, url) {
   if (first.butt) d.butt = first.butt.slice(0, 20).toLowerCase();
   if (first.tattoos) { const v = yesNo(first.tattoos); d.tattoos = v === null ? first.tattoos.slice(0, 40) : v; }
   if (first.piercings) { const v = yesNo(first.piercings); d.piercings = v === null ? first.piercings.slice(0, 40) : v; }
+  if (first.uniqueVideos) { const n = parseInt(String(first.uniqueVideos).replace(/[,.]/g, ''), 10); if (n >= 0) d.uniqueVideos = n; }
   if (first.careerStatus) d.careerStatus = first.careerStatus.slice(0, 20);
   if (first.careerPeriod) d.careerPeriod = first.careerPeriod.slice(0, 40);
   if (first.starSign) d.starSign = first.starSign.slice(0, 20);

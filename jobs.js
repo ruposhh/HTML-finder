@@ -13,7 +13,9 @@ const CHUNK = 500; // records per saved file
 const SAVE_EVERY_MS = 10 * 60 * 1000; // save unfinished chunk every 10 minutes
 const MAX_JOB_URLS = Number(process.env.MAX_JOB_URLS || 30000);
 const DELAY_MS = Number(process.env.DETAILS_DELAY_MS || 350);
-const PERMANENT = new Set(['blocked_by_site', 'not_found', 'no_details_found', 'no_names_found', 'bad_url']);
+const NAMES_DELAY_MS = Number(process.env.NAMES_DELAY_MS || 4000); // list pages are heavier: go slower
+const COOLDOWN_MIN = [3, 10, 20, 30]; // pause for a host that blocks us (minutes), then try again
+const PERMANENT = new Set(['not_found', 'no_details_found', 'no_names_found', 'bad_url']);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const jobs = new Map();
@@ -231,11 +233,16 @@ async function runJob(job) {
   try {
     if (job.type === 'details') for (const r of job.records) if (r.ok && r.details) noteHave(r.url, r.details);
     const opts = { assertUrl: deps.assertUrl, navTimeout: deps.navTimeout };
+    const cool = new Map(); // host -> { until, level }
+    const blocks = new Map(); // url -> times blocked
     outer: while (true) {
       const pending = job.urls.filter((u) => !job.index.has(u) && !job.skipped.has(u));
       if (!pending.length) break;
+      let worked = false;
       for (const u of pending) {
         if (job.stop) break outer;
+        const c = cool.get(hostOf(u));
+        if (c && Date.now() < c.until) continue; // this site asked us to slow down: do other sites meanwhile
         if (job.type === 'details' && job.skipEnough && !/definebabe\.com$/.test(hostOf(u)) && enough(u)) { job.skipped.add(u); continue; }
         let r;
         try {
@@ -245,7 +252,9 @@ async function runJob(job) {
           r = { ok: false, error: 'browser_error', message: String(e.message || e).slice(0, 120) };
           await deps.resetBrowser();
         }
+        worked = true;
         let limited = false;
+        if (r.ok) cool.delete(hostOf(u));
         if (r.ok && (job.type === 'names' ? Array.isArray(r.names) : r.details)) {
           if (job.type === 'names') {
             addRecord(job, { url: u, ok: true, mode: r.mode, finalUrl: r.finalUrl, title: r.title, names: r.names });
@@ -257,6 +266,24 @@ async function runJob(job) {
           }
         } else {
           const err = r.error || 'unknown';
+          if (err === 'blocked_by_site') {
+            // Do not hammer a site that blocks us: pause that site, continue with others, try again later.
+            const host = hostOf(u);
+            const level = ((cool.get(host) || {}).level || 0) + 1;
+            const bt = (blocks.get(u) || 0) + 1;
+            blocks.set(u, bt);
+            if (level > 6 || bt >= 5) {
+              for (const x of pending) if (hostOf(x) === host && !job.index.has(x)) addRecord(job, { url: x, ok: false, error: 'blocked_by_site', message: '' });
+              cool.delete(host);
+              jlog(job, host + ' বারবার ব্লক করছে, বাকি লিংক ব্যর্থ ধরা হলো (পরে "ব্যর্থগুলো আবার" চাপুন)', 'err');
+            } else {
+              const mins = COOLDOWN_MIN[Math.min(level, COOLDOWN_MIN.length) - 1];
+              cool.set(host, { until: Date.now() + mins * 60000, level });
+              jlog(job, host + ' ব্লক করেছে, ' + mins + ' মিনিট বিরতি (অন্য সাইটের কাজ চলবে)', 'err');
+            }
+            await maybeSave(job);
+            continue;
+          }
           const t = (job.attempts.get(u) || 0) + 1;
           job.attempts.set(u, t);
           if (err === 'rate_limited') limited = true;
@@ -268,8 +295,9 @@ async function runJob(job) {
         }
         await maybeSave(job);
         if (limited) { jlog(job, 'সাইট ধীরে যেতে বলছে, ৯০ সেকেন্ড বিরতি...', 'err'); await nap(job, 90000); }
-        else await nap(job, DELAY_MS);
+        else await nap(job, job.type === 'names' ? NAMES_DELAY_MS + Math.floor(Math.random() * 2000) : DELAY_MS);
       }
+      if (!worked && !job.stop) await nap(job, 15000); // only blocked sites are left: wait for the pause to end
     }
     if (job.stop) job.status = 'stopped';
     else { job.status = 'done'; job.finishedAt = Date.now(); }
@@ -398,7 +426,7 @@ export function registerJobs(app, d) {
     const job = jobs.get(req.params.id);
     if (!job) return res.status(404).json({ error: 'কাজটি পাওয়া যায়নি।' });
     if (job.status === 'running' || job.status === 'queued') return res.status(409).json({ error: 'আগে কাজটি থামান বা শেষ হতে দিন।' });
-    const keep = job.records.filter((r) => r.ok || r.error === 'blocked_by_site');
+    const keep = job.records.filter((r) => r.ok);
     const n = job.records.length - keep.length;
     if (!n) return res.json({ ok: true, requeued: 0 });
     job.records = [];
