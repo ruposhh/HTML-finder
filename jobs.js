@@ -15,7 +15,7 @@ const MAX_JOB_URLS = Number(process.env.MAX_JOB_URLS || 30000);
 const DELAY_MS = Number(process.env.DETAILS_DELAY_MS || 350);
 const NAMES_DELAY_MS = Number(process.env.NAMES_DELAY_MS || 4000); // list pages are heavier: go slower
 const COOLDOWN_MIN = [3, 10, 20, 30]; // pause for a host that blocks us (minutes), then try again
-const PERMANENT = new Set(['not_found', 'no_details_found', 'no_names_found', 'bad_url']);
+const PERMANENT = new Set(['blocked_by_site', 'not_found', 'no_details_found', 'no_names_found', 'bad_url']);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const jobs = new Map();
@@ -266,8 +266,8 @@ async function runJob(job) {
           }
         } else {
           const err = r.error || 'unknown';
-          if (err === 'blocked_by_site') {
-            // Do not hammer a site that blocks us: pause that site, continue with others, try again later.
+          if (err === 'blocked_by_site' && job.type === 'names') {
+            // (names jobs only) Do not hammer a site that blocks us: pause that site, continue with others, try again later.
             const host = hostOf(u);
             const level = ((cool.get(host) || {}).level || 0) + 1;
             const bt = (blocks.get(u) || 0) + 1;
