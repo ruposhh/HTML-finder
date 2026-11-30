@@ -104,6 +104,20 @@ function addRecord(job, rec) {
   job.records.push(rec);
   job.index.set(rec.url, rec);
 }
+// Some sites redirect a missing profile to a general list page (e.g. "Top Trending Pornstars").
+// That is not real actress data, so it must count as "no details found".
+function isJunkDetails(rec) {
+  if (!rec || !rec.ok || !rec.details) return false;
+  const n = String(rec.details.name || '').trim().toLowerCase();
+  if (/^(top trending pornstars|top pornstars|most popular pornstars|pornstars)$/.test(n)) return true;
+  try {
+    const listLike = (u) => /\/(pornstars|models|actresses|pornstar|girls)$/.test(new URL(u).pathname.replace(/\/+$/, ''));
+    if (rec.finalUrl && listLike(rec.finalUrl) && !listLike(rec.url)) return true;
+  } catch { /* ignore */ }
+  return false;
+}
+const junkToFailure = (rec) => ({ url: rec.url, ok: false, error: 'no_details_found', message: 'redirected to a list page' });
+
 function makeJob(meta, records) {
   const job = {
     id: meta.id, type: meta.type, label: meta.label || meta.id, skipEnough: !!meta.skipEnough,
@@ -112,8 +126,12 @@ function makeJob(meta, records) {
     urls: meta.urls || [], records: [], index: new Map(), skipped: new Set(), attempts: new Map(),
     stop: false, savedCount: 0, lastSave: Date.now(), log: [],
   };
-  for (const r of records || []) addRecord(job, r);
-  job.savedCount = job.records.length;
+  let fixed = false;
+  for (const r of records || []) {
+    if (meta.type === 'details' && isJunkDetails(r)) { addRecord(job, junkToFailure(r)); fixed = true; }
+    else addRecord(job, r);
+  }
+  job.savedCount = fixed ? 0 : job.records.length; // fixed records get saved again
   return job;
 }
 async function maybeSave(job, force = false) {
@@ -255,6 +273,9 @@ async function runJob(job) {
         worked = true;
         let limited = false;
         if (r.ok) cool.delete(hostOf(u));
+        if (r.ok && job.type === 'details' && isJunkDetails({ ok: true, url: u, finalUrl: r.finalUrl, details: r.details })) {
+          r = { ok: false, error: 'no_details_found', message: 'redirected to a list page' };
+        }
         if (r.ok && (job.type === 'names' ? Array.isArray(r.names) : r.details)) {
           if (job.type === 'names') {
             addRecord(job, { url: u, ok: true, mode: r.mode, finalUrl: r.finalUrl, title: r.title, names: r.names });
