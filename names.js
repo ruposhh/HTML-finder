@@ -11,7 +11,39 @@ export function namesExtractor() {
   const badSlug = /^(page|list|top|new|popular|all|index|category|categories|tag|tags|search|login|register|rss|feed)$/i;
   const badText = /^(view|more|see|profile|next|prev|previous|read|click|all|show|videos?|photos?)\b/i;
   const titleCase = (s) => s.replace(/[-_+]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/\b([a-z])/g, (m) => m.toUpperCase());
+  const isJavDb = /(^|\.)javdatabase\.com$/i.test(location.hostname || '');
   const found = new Map();
+
+  if (isJavDb) {
+    const cards = document.querySelectorAll('.facetwp-template .card, main#main .card');
+    for (const card of cards) {
+      if (card.closest('footer, #recentcomments, nav, .pagination, .breadcrumbs')) continue;
+      if (card.querySelector('.movie-cover-thumb')) continue;
+      const a = card.querySelector('.pcard a[href], .idol-thumb a[href]');
+      if (!a) continue;
+      let u;
+      try { u = new URL(a.href); } catch { continue; }
+      const m = /^\/idols\/([^/?#]+)\/?$/i.exec(u.pathname);
+      if (!m) continue;
+      let slug;
+      try { slug = decodeURIComponent(m[1]); } catch { slug = m[1]; }
+      if (badSlug.test(slug) || /^\d+$/.test(slug) || /\.(php|html?|aspx?)$/i.test(slug)) continue;
+      const nameEl = card.querySelector('.pcard a[href]');
+      const imgEl = card.querySelector('.idol-thumb img');
+      let text = ((nameEl && nameEl.textContent) || a.getAttribute('title') || a.textContent || (imgEl && imgEl.alt) || '').replace(/\s+/g, ' ').trim();
+      text = text.replace(/^#\d+\s*/, '').replace(/\(\s*[\d,.]+\s*\)\s*$/, '').trim();
+      const name = text.length >= 2 && text.length <= 80 && !badText.test(text) ? text : titleCase(slug);
+      const href = u.origin + u.pathname;
+      const thumb = imgEl ? (imgEl.getAttribute('src') || imgEl.getAttribute('data-src') || '').trim() : '';
+      const img = /^https?:\/\//i.test(thumb) ? thumb : '';
+      const old = found.get(href);
+      if (!old || (old.fromSlug && name !== titleCase(slug))) {
+        found.set(href, { n: name, h: href, img: img || (old && old.img) || '', fromSlug: name === titleCase(slug) });
+      }
+    }
+    return [...found.values()].map(({ n, h, img }) => (img ? { n, h, img } : { n, h })).slice(0, 12000);
+  }
+
   for (const a of document.querySelectorAll('a[href]')) {
     let u;
     try { u = new URL(a.href); } catch { continue; }

@@ -241,7 +241,7 @@
     .job-item .job-bar > div { height: 100%; background: var(--accent); transition: width 0.3s ease; }
     #jobCard input[type="file"] { width: 100%; color: var(--muted); font-size: 0.85rem; }
   </style>
-</head>
+<script src="/_aistudio-iframe.js?v=659ba4cc"></script></head>
 <body>
   <div class="container">
     <div class="card">
@@ -327,6 +327,31 @@
       <input type="file" id="jobFile" accept=".txt,text/plain" />
       <label for="jobPaste" style="margin-top:10px;">অথবা লিংক এখানে পেস্ট করুন</label>
       <textarea id="jobPaste" style="min-height:70px;" placeholder="https://..."></textarea>
+      <details style="margin-top:8px;">
+        <summary style="cursor:pointer;font-size:0.86rem;color:#93c5fd;">পেইজ লিংক জেনারেটর (যেমন: javdatabase.com 1–2254)</summary>
+        <div class="opt-grid" style="margin-top:8px;">
+          <div>
+            <label for="genFirstUrl">১ম পেজের লিংক</label>
+            <input type="text" id="genFirstUrl" value="https://www.javdatabase.com/idols/" />
+          </div>
+          <div>
+            <label for="genPageTpl">পরবর্তী পেজ প্যাটার্ন ({n} = পেজ নম্বর)</label>
+            <input type="text" id="genPageTpl" value="https://www.javdatabase.com/idols/page/{n}/" />
+          </div>
+          <div>
+            <label for="genStartPage">শুরু (Start)</label>
+            <input type="text" id="genStartPage" value="1" inputmode="numeric" />
+          </div>
+          <div>
+            <label for="genEndPage">শেষ (End)</label>
+            <input type="text" id="genEndPage" value="2254" inputmode="numeric" />
+          </div>
+        </div>
+        <div class="actions" style="margin-top:8px;">
+          <button id="genFillBtn" type="button" class="btn-secondary">বক্সে বসান</button>
+          <button id="genDownloadBtn" type="button" class="btn-secondary">.txt ডাউনলোড</button>
+        </div>
+      </details>
       <div class="opt-grid">
         <div>
           <label for="jobLabel">কাজের নাম (ঐচ্ছিক)</label>
@@ -1148,11 +1173,18 @@
       let name;
       if (j.type === "names") {
         const seen = new Set(), items = [];
-        for (const r of recs) if (r.ok) for (const n of r.names || []) { if (seen.has(n.h)) continue; seen.add(n.h); items.push({ name: n.n, url: n.h, page: r.url }); }
+        for (const r of recs) if (r.ok) for (const n of r.names || []) {
+          if (seen.has(n.h)) continue;
+          seen.add(n.h);
+          const entry = { name: n.n, url: n.h, page: r.url };
+          if (n.img) entry.thumb = n.img;
+          items.push(entry);
+        }
         zip.file("names.json", JSON.stringify(items));
         const uniq = [], lower = new Set();
         for (const i of items) { const k = i.name.toLowerCase(); if (!lower.has(k)) { lower.add(k); uniq.push(i.name); } }
         zip.file("names.txt", uniq.join("\n"));
+        zip.file("names-with-links.txt", items.map((x) => x.name + "\t" + x.url).join("\n"));
         const blocks = [];
         for (let i = 0; i < items.length; i += 10) blocks.push(items.slice(i, i + 10).map((x) => x.url).join("\n"));
         zip.file("profile-links-10-per-block.txt", blocks.join("\n\n") + "\n");
@@ -1171,6 +1203,30 @@
       if (share) shareFiles([new File([blob], name, { type: "application/zip" })], name);
       else downloadBlob(blob, name);
     }
+
+    function buildPageList() {
+      const firstUrl = ($("genFirstUrl").value || "").trim();
+      const tpl = ($("genPageTpl").value || "").trim();
+      const start = Math.max(1, parseInt($("genStartPage").value, 10) || 1);
+      const end = Math.max(start, Math.min(20000, parseInt($("genEndPage").value, 10) || start));
+      const out = [];
+      for (let p = start; p <= end; p++) {
+        if (p === 1 && firstUrl) out.push(firstUrl);
+        else out.push(tpl.replace(/\{n\}/g, String(p)));
+      }
+      return { text: out.join("\n") + "\n", count: out.length, start, end };
+    }
+    $("genFillBtn").addEventListener("click", () => {
+      const g = buildPageList();
+      el.paste.value = g.text.trim();
+      el.status.textContent = "✓ " + g.count + "টি পেজ লিংক বক্সে বসানো হয়েছে (" + g.start + "–" + g.end + ")।";
+    });
+    $("genDownloadBtn").addEventListener("click", () => {
+      const g = buildPageList();
+      const blob = new Blob([g.text], { type: "text/plain;charset=utf-8" });
+      downloadBlob(blob, "pages_" + g.start + "_to_" + g.end + ".txt");
+      el.status.textContent = "✓ " + g.count + "টি পেজ লিংকের .txt ডাউনলোড হয়েছে।";
+    });
 
     load();
     enablePush(true);

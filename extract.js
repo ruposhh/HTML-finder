@@ -11,6 +11,28 @@ export function pageExtractor() {
   out.h1 = clean(h1 ? h1.innerText || h1.textContent : '');
   const og = document.querySelector('meta[property="og:image"],meta[name="og:image"]');
   out.image = og ? og.getAttribute('content') || '' : '';
+  const isJavDb = /(^|\.)javdatabase\.com$/i.test(location.hostname || '');
+  if (!out.image && isJavDb) {
+    const portImg = document.querySelector('.idol-portrait img');
+    if (portImg) out.image = portImg.getAttribute('src') || '';
+  }
+  if (isJavDb) {
+    const social = {};
+    const entryScope = document.querySelector('.entry-content') || body;
+    for (const a of entryScope.querySelectorAll('a[href]')) {
+      if (a.closest('footer, header, nav, .movie-cover-thumb, #recentcomments')) continue;
+      let su;
+      try { su = new URL(a.href); } catch { continue; }
+      const sh = su.hostname.toLowerCase();
+      const sp = su.pathname.replace(/\/+$/, '');
+      if ((sh === 'x.com' || sh.endsWith('.x.com') || sh === 'twitter.com' || sh.endsWith('.twitter.com')) && sp && !/^\/(javdatabase|intent|share|home|search)$/i.test(sp)) {
+        if (!social.twitter) social.twitter = su.origin + su.pathname;
+      } else if ((sh === 'instagram.com' || sh.endsWith('.instagram.com')) && sp && !/^\/(p|reel|explore|accounts)$/i.test(sp)) {
+        if (!social.instagram) social.instagram = su.origin + su.pathname;
+      }
+    }
+    if (social.twitter || social.instagram) out.social = social;
+  }
   const jsonRaw = [];
   for (const sc of document.querySelectorAll('script')) {
     const t = sc.textContent || '';
@@ -33,6 +55,8 @@ export function pageExtractor() {
     ['aliases', 'Aliases|Alias|Pseudonyms|Pseudonym|Also known as|Aka|Other names|Nicknames', 0],
     ['born', 'Born|Birthday|Birth ?date|Date of birth|DOB', 1],
     ['age', 'Age', 0],
+    ['debut', 'Debut', 0],
+    ['debutAge', 'Debut Age', 0],
     ['birthplace', 'Birthplace|Birth place|Place of birth|Hometown', 1],
     ['from', 'From|Home', 0],
     ['country', 'Country of origin|Country of birth|Country|Nationality', 0],
@@ -41,11 +65,13 @@ export function pageExtractor() {
     ['gender', 'Gender', 0],
     ['orientation', 'Orientation|Sexual orientation|Interested in', 0],
     ['bodyType', 'Body type|Build', 0],
-    ['hairColor', 'Hair colou?r|Hair', 0],
-    ['hairLength', 'Hair length', 0],
+    ['hairColor', 'Hair colou?r\\(s\\)|Hair colou?rs?|Hair', 0],
+    ['hairLength', 'Hair length\\(s\\)|Hair lengths?', 0],
     ['eyes', 'Eye colou?r|Eyes', 0],
     ['height', 'Height', 0],
     ['weight', 'Weight', 0],
+    ['shoeSize', 'Shoe Size', 0],
+    ['blood', 'Blood(?: Type)?', 0],
     ['bust', 'Bust|Bra size|Bra/cup size|Cup size', 0],
     ['measurements', 'Measurements|Breast size|Bust-waist-hip|Bust/waist/hips|Vital statistics', 0],
     ['breastCm', 'Breast', 0],
@@ -58,7 +84,9 @@ export function pageExtractor() {
     ['piercings', 'Piercings?', 0],
     ['careerStatus', 'Career status|Career', 0],
     ['careerPeriod', 'Career start and end|Career start/end|Years active|Active years|Career period', 0],
-    ['starSign', 'Star sign|Zodiac|Zodiac sign', 0],
+    ['starSign', 'Star sign|Zodiac|Zodiac sign|Sign', 0],
+    ['tags', 'Tags', 0],
+    ['jpName', 'JP|Japanese Name', 0],
     ['bio', 'About me|Biography|Bio|About', 0],
   ];
   const defs = L.map(([k, src, loose]) => ({
@@ -238,6 +266,14 @@ function parseMeasure(s) {
   while ((m = re.exec(s))) all.push({ bust: +m[1], cup: m[2] || '', waist: +m[3], hips: +m[4] });
   if (!all.length) return null;
   const a = all[0];
+  if (a.bust > 60 && a.bust <= 160 && a.waist >= 40 && a.waist <= 130 && a.hips >= 55 && a.hips <= 160) {
+    const o = { raw: s.slice(0, 60), bustCm: a.bust, waistCm: a.waist, hipsCm: a.hips };
+    if (a.cup) o.cup = a.cup;
+    o.bustIn = Math.round(a.bust / 2.54);
+    o.waistIn = Math.round(a.waist / 2.54);
+    o.hipsIn = Math.round(a.hips / 2.54);
+    return o;
+  }
   const o = { raw: s.slice(0, 60), bustIn: a.bust, waistIn: a.waist, hipsIn: a.hips };
   if (a.cup) o.cup = a.cup;
   const okIn = a.bust >= 26 && a.bust <= 60 && a.waist >= 18 && a.waist <= 50 && a.hips >= 28 && a.hips <= 60;
@@ -254,20 +290,24 @@ export function isBlockedTitle(t) {
 }
 
 export function normalizeDetails(raw, url) {
+  const isUnknown = (v) => /^\?+$|^unknown$|^n\/?a$|^none$|^-+$/i.test(String(v || '').trim());
   const first = {};
   const rawAll = {};
   for (const p of raw.pairs || []) {
-    if (!(p.k in first) && p.k !== 'x') first[p.k] = p.value;
+    const val = String(p.value || '').trim();
+    if (!val || isUnknown(val)) continue;
+    if (!(p.k in first) && p.k !== 'x') first[p.k] = val;
     const lk = p.label.toLowerCase();
-    if (!(lk in rawAll)) rawAll[lk] = p.value.slice(0, 120);
+    if (!(lk in rawAll)) rawAll[lk] = val.slice(0, 120);
   }
   const d = {};
   let name = String(raw.h1 || '').replace(/\s+/g, ' ').trim();
   if (!name || name.length > 60) name = String(raw.title || '').split(/\s+[|–-]\s+/)[0];
-  name = name.replace(/\s*(Free Sex Videos.*|Porn Videos.*|Porn Pics.*|Nude.*|Biography.*|Brazzers Profile.*|'s Porn Videos.*|Pornstar page.*)$/i, '').replace(/\bVerified\b/i, '').trim();
+  name = name.replace(/\s*-\s*JAV Profile$/i, '').replace(/\s*(Free Sex Videos.*|Porn Videos.*|Porn Pics.*|Nude.*|Biography.*|Brazzers Profile.*|'s Porn Videos.*|Pornstar page.*)$/i, '').replace(/\bVerified\b/i, '').trim();
   if (name) d.name = name.slice(0, 60);
 
   if (first.aliases) d.aliases = first.aliases.split(/\s*[,;/]\s*/).map((x) => x.trim()).filter((x) => x && x.length < 40 && x.toLowerCase() !== name.toLowerCase()).slice(0, 8);
+  if (first.jpName && !isUnknown(first.jpName)) d.jpName = first.jpName.slice(0, 60);
 
   let iam = first.iam || '';
   if (iam) {
@@ -280,29 +320,48 @@ export function normalizeDetails(raw, url) {
   if (first.born) {
     const bd = parseDate(first.born);
     if (bd) d.birthDate = bd;
+    else {
+      const ym = /^(\d{4})-[\d?]{2}-[\d?]{2}$/.exec(first.born.trim());
+      if (ym && +ym[1] >= 1940 && +ym[1] <= new Date().getFullYear() - 18) d.birthYear = +ym[1];
+    }
     const a = parseAge(first.born); if (a && !d.age) d.age = a;
   }
   if (first.age && !d.age) { const a = parseAge(first.age); if (a) d.age = a; }
+  if (first.debut) {
+    const dd = parseDate(first.debut);
+    const today = new Date().toISOString().slice(0, 10);
+    if (dd && dd <= today) d.debut = dd;
+  }
+  if (first.debutAge) { const da = parseAge(first.debutAge); if (da) d.debutAge = da; }
 
   let place = first.birthplace || first.from || '';
-  if (place.length > 60 || /:/.test(place)) place = '';
+  if (place.length > 60 || /:/.test(place) || isUnknown(place)) place = '';
   if (first.country && (first.country.length > 40 || /:/.test(first.country))) first.country = '';
   if (place) d.birthplace = place.replace(/\s*,\s*Unknown.*$/i, '').slice(0, 100);
   let country = first.country ? countryName(first.country) : '';
   if (/^(american|british|english|czech|russian|german|french|italian|spanish|hungarian|ukrainian|polish|canadian|australian|brazilian|colombian|japanese|korean|chinese|indian)$/i.test(country)) { d.nationality = first.country; country = ''; }
   else if (first.country && /^(none|unknown)$/i.test(first.country)) country = '';
+  const isJavDbUrl = /javdatabase\.com/i.test(String(url || ''));
   if (!country && place) {
-    const parts = place.split(',').map((x) => x.trim()).filter(Boolean);
-    const last = countryName(parts[parts.length - 1] || '');
-    if (last && !/^unknown$/i.test(last)) country = last;
+    if (isJavDbUrl) {
+      const parts = place.split(',').map((x) => x.trim()).filter(Boolean);
+      country = parts.length > 1 ? countryName(parts[parts.length - 1] || '') : 'Japan';
+      if (/^unknown$/i.test(country)) country = '';
+    } else {
+      const parts = place.split(',').map((x) => x.trim()).filter(Boolean);
+      const last = countryName(parts[parts.length - 1] || '');
+      if (last && !/^unknown$/i.test(last)) country = last;
+    }
   }
   if (country) d.country = country.slice(0, 40);
   if (first.state) d.state = first.state.slice(0, 40);
   if (first.ethnicity) d.ethnicity = first.ethnicity.slice(0, 30);
   if (first.bodyType) d.bodyType = first.bodyType.slice(0, 30);
-  if (first.hairColor) d.hairColor = first.hairColor.slice(0, 30);
-  if (first.hairLength) d.hairLength = first.hairLength.slice(0, 20);
+  if (first.hairColor) d.hairColor = first.hairColor.slice(0, 40);
+  if (first.hairLength) d.hairLength = first.hairLength.slice(0, 30);
   if (first.eyes) d.eyes = first.eyes.slice(0, 20);
+  if (first.blood) d.blood = first.blood.slice(0, 10);
+  if (first.shoeSize) d.shoeSize = first.shoeSize.slice(0, 20);
   const h = parseHeight(first.height); if (h) d.heightCm = h;
   const w = parseWeight(first.weight); if (w) d.weightKg = w;
   const mm = parseMeasure(first.measurements) || parseMeasure(first.bust);
@@ -323,11 +382,19 @@ export function normalizeDetails(raw, url) {
   if (first.careerStatus) d.careerStatus = first.careerStatus.slice(0, 20);
   if (first.careerPeriod) d.careerPeriod = first.careerPeriod.slice(0, 40);
   if (first.starSign) d.starSign = first.starSign.slice(0, 20);
+  if (isJavDbUrl && first.tags) {
+    const cleanTags = first.tags.replace(/\bSuggest Tags\b/gi, '').split(/\s*[-–,/]\s*/).map((x) => x.trim()).filter((x) => x && x.length >= 2 && x.length <= 35);
+    if (cleanTags.length) d.tags = [...new Set(cleanTags)].slice(0, 15);
+  }
   if (raw.studios && raw.studios.length) d.studios = raw.studios.slice(0, 25);
+  if (raw.social && (raw.social.twitter || raw.social.instagram)) d.social = raw.social;
   const bio = String(first.bio || '').trim();
-  if (bio.length >= 60 && !/coming soon/i.test(bio)) d.bio = bio.slice(0, 600);
+  if (bio.length >= 60 && !/coming soon/i.test(bio) && !/\bis a \d+ year old JAV Idol\b/i.test(bio)) d.bio = bio.slice(0, 600);
   if (raw.image && /^https?:\/\//i.test(raw.image)) d.image = raw.image.slice(0, 300);
-  const core = ['birthDate', 'age', 'birthplace', 'country', 'heightCm', 'weightKg', 'measurements', 'hairColor', 'eyes', 'ethnicity', 'studios', 'bodyType'].filter((k) => k in d);
+  const coreKeys = isJavDbUrl
+    ? ['birthDate', 'birthYear', 'age', 'debut', 'birthplace', 'country', 'heightCm', 'weightKg', 'measurements', 'hairColor', 'hairLength', 'eyes', 'ethnicity', 'studios', 'bodyType', 'tags', 'jpName', 'social']
+    : ['birthDate', 'age', 'birthplace', 'country', 'heightCm', 'weightKg', 'measurements', 'hairColor', 'eyes', 'ethnicity', 'studios', 'bodyType'];
+  const core = coreKeys.filter((k) => k in d);
   d.fieldCount = core.length;
   d.extra = Object.fromEntries(Object.entries(rawAll).filter(([k]) => !(raw.pairs || []).some((p) => p.k !== 'x' && p.label.toLowerCase() === k)).slice(0, 10));
   if (!Object.keys(d.extra).length) delete d.extra;
