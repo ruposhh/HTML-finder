@@ -17,21 +17,88 @@ export function pageExtractor() {
     if (portImg) out.image = portImg.getAttribute('src') || '';
   }
   if (isJavDb) {
-    const social = {};
-    const entryScope = document.querySelector('.entry-content') || body;
-    for (const a of entryScope.querySelectorAll('a[href]')) {
-      if (a.closest('footer, header, nav, .movie-cover-thumb, #recentcomments')) continue;
-      let su;
-      try { su = new URL(a.href); } catch { continue; }
-      const sh = su.hostname.toLowerCase();
-      const sp = su.pathname.replace(/\/+$/, '');
-      if ((sh === 'x.com' || sh.endsWith('.x.com') || sh === 'twitter.com' || sh.endsWith('.twitter.com')) && sp && !/^\/(javdatabase|intent|share|home|search)$/i.test(sp)) {
-        if (!social.twitter) social.twitter = su.origin + su.pathname;
-      } else if ((sh === 'instagram.com' || sh.endsWith('.instagram.com')) && sp && !/^\/(p|reel|explore|accounts)$/i.test(sp)) {
-        if (!social.instagram) social.instagram = su.origin + su.pathname;
+    // ---- javdatabase profile: read the labelled block ("<b>Age:</b> 26 - <b>DOB:</b> ...") piece by piece ----
+    const h1el = document.querySelector('h1.idol-name') || document.querySelector('.entry-content h1');
+    const box = h1el && h1el.parentElement;
+    const SOC = [
+      [/(^|\.)(x|twitter)\.com$/, 'twitter'], [/(^|\.)instagram\.com$/, 'instagram'], [/(^|\.)(facebook|fb)\.com$/, 'facebook'],
+      [/(^|\.)tiktok\.com$/, 'tiktok'], [/(^|\.)(youtube\.com|youtu\.be)$/, 'youtube'], [/(^|\.)onlyfans\.com$/, 'onlyfans'],
+      [/(^|\.)fansly\.com$/, 'fansly'], [/(^|\.)snapchat\.com$/, 'snapchat'], [/(^|\.)(t\.me|telegram\.me)$/, 'telegram'],
+      [/(^|\.)threads\.(net|com)$/, 'threads'], [/(^|\.)line\.me$/, 'line'], [/(^|\.)(ameblo\.jp|livedoor\.(jp|blog)|note\.com|fc2\.com|hatenablog\.com)$/, 'blog'],
+      [/(^|\.)(lit\.link|linktr\.ee|linktree\.com|bio\.link|potofu\.me)$/, 'linktree'], [/(^|\.)twitcasting\.tv$/, 'twitcasting'],
+      [/(^|\.)showroom-live\.com$/, 'showroom'], [/(^|\.)(dmm\.co\.jp|dmm\.com)$/, 'fanza'], [/(^|\.)wikipedia\.org$/, 'wikipedia'],
+      [/(^|\.)imdb\.com$/, 'imdb'], [/(^|\.)pixiv\.net$/, 'pixiv'], [/(^|\.)reddit\.com$/, 'reddit'],
+    ];
+    const KEY = {
+      'age': 'age', 'dob': 'born', 'date of birth': 'born', 'born': 'born', 'debut': 'debut', 'debut age': 'debutAge', 'birthplace': 'birthplace',
+      'sign': 'starSign', 'blood': 'blood', 'measurements': 'measurements', 'cup': 'cup', 'height': 'height', 'weight': 'weight', 'shoe size': 'shoeSize',
+      'hair length(s)': 'hairLength', 'hair length': 'hairLength', 'hair color(s)': 'hairColor', 'hair colour(s)': 'hairColor', 'hair color': 'hairColor',
+      'tags': 'tags', 'jp': 'jpName', 'aliases': 'aliases', 'alias': 'aliases', 'also known as': 'aliases', 'aka': 'aliases', 'alt names': 'aliases',
+    };
+    const jp = [];
+    if (box) {
+      let cur = null;
+      const push = () => { if (cur) { cur.v = cur.v.replace(/\s+/g, ' ').replace(/^[\s:–-]+|[\s–-]+$/g, '').trim(); if (cur.l) jp.push(cur); } cur = null; };
+      for (const n of box.childNodes) {
+        if (n.nodeType === 1 && n.tagName === 'B') { push(); cur = { l: clean(n.textContent).replace(/:$/, '').trim().toLowerCase(), v: '', tags: [] }; continue; }
+        if (!cur) continue;
+        if (n.nodeType === 1 && n.tagName === 'P') {
+          // the paragraph that holds Tags / JP / social icons
+          for (const m of n.childNodes) {
+            if (m.nodeType === 1 && m.tagName === 'B') { push(); cur = { l: clean(m.textContent).replace(/:$/, '').trim().toLowerCase(), v: '', tags: [] }; continue; }
+            if (!cur) continue;
+            if (m.nodeType === 1 && m.tagName === 'A') {
+              if (m.classList.contains('btn')) continue;
+              if (m.classList.contains('idol-box-link')) { cur.tags.push(clean(m.textContent)); cur.v += ' ' + clean(m.textContent); }
+              continue;
+            }
+            if (m.nodeType === 3 || (m.nodeType === 1 && m.tagName !== 'BR' && m.tagName !== 'A' && m.tagName !== 'I')) cur.v += ' ' + (m.textContent || '');
+          }
+          push();
+          continue;
+        }
+        if (n.nodeType === 1 && n.tagName === 'BR') continue;
+        if (n.nodeType === 1 && n.tagName === 'A' && n.classList.contains('btn')) continue;
+        cur.v += ' ' + (n.textContent || '');
       }
+      push();
     }
-    if (social.twitter || social.instagram) out.social = social;
+    if (jp.length >= 3) {
+      out.jdb = true;
+      for (const e of jp) {
+        const k = KEY[e.l];
+        if (!k) { if (e.v && e.v.length <= 80) out.pairs.push({ k: 'x', label: e.l, value: e.v }); continue; }
+        if (k === 'tags') { if (e.tags.length) out.pairs.push({ k, label: 'Tags', value: e.tags.join(' - ') }); continue; }
+        if (e.v) out.pairs.push({ k, label: e.l, value: e.v });
+      }
+      // links: social media / official pages (never the site's own links, sponsor buttons or "Request/Suggest" buttons)
+      const social = {};
+      for (const a of (box || document).querySelectorAll('a[href]')) {
+        if (a.classList.contains('btn') || a.classList.contains('idol-box-link') || /sponsored/i.test(a.getAttribute('rel') || '') || a.hasAttribute('data-source')) continue;
+        let su; try { su = new URL(a.href); } catch { continue; }
+        const sh = su.hostname.toLowerCase().replace(/^www\./, '');
+        if (!/^https?:$/.test(su.protocol) || /(^|\.)javdatabase\.com$/.test(sh) || /javhd|cospuri|clear-tv|virtualrealjapan|fellatiojapan/.test(sh)) continue;
+        const sp = su.pathname.replace(/\/+$/, '');
+        const hit = SOC.find(([re]) => re.test(sh));
+        const plat = hit ? hit[1] : 'website';
+        if (plat !== 'website' && (!sp || sp === '/')) continue;
+        if (plat === 'twitter' && /^\/(javdatabase|intent|share|home|search|i)(\/|$)/i.test(sp)) continue;
+        if (plat === 'instagram' && /^\/(p|reel|explore|accounts)(\/|$)/i.test(sp)) continue;
+        if (plat === 'facebook' && /^\/(sharer|share|dialog|plugins)/i.test(sp)) continue;
+        if (!social[plat] && Object.keys(social).length < 12) social[plat] = su.origin + su.pathname.replace(/\/+$/, '') + (plat === 'youtube' ? su.search : '');
+      }
+      if (Object.keys(social).length) out.social = social;
+      // popularity: rating, votes, favourites, number of movies
+      const rt = /\(\s*([\d.]+)\s*\/\s*5\s+from\s+(\d+)\s+votes?\)/i.exec(body.innerText || '');
+      if (rt) { out.rating = +rt[1]; out.ratingVotes = +rt[2]; }
+      const fav = document.querySelector('.simplefavorite-button-count,[data-favoritecount]');
+      if (fav) { const n = parseInt((fav.getAttribute && fav.getAttribute('data-favoritecount')) || fav.textContent, 10); if (n >= 0) out.favorites = n; }
+      let mc = 0;
+      for (const h of document.querySelectorAll('h2,h3,h4')) { const m = /JAV Movies\s*\((\d[\d,]*)\)/i.exec(h.textContent || ''); if (m) mc += parseInt(m[1].replace(/,/g, ''), 10); }
+      if (mc) out.movieCount = mc;
+      out.lineCount = 99;
+      return out;
+    }
   }
   const jsonRaw = [];
   for (const sc of document.querySelectorAll('script')) {
@@ -357,7 +424,7 @@ export function normalizeDetails(raw, url) {
   if (first.state) d.state = first.state.slice(0, 40);
   if (first.ethnicity) d.ethnicity = first.ethnicity.slice(0, 30);
   if (first.bodyType) d.bodyType = first.bodyType.slice(0, 30);
-  if (first.hairColor) d.hairColor = first.hairColor.slice(0, 40);
+  if (first.hairColor) d.hairColor = first.hairColor.replace(/\s+,/g, ',').slice(0, 40);
   if (first.hairLength) d.hairLength = first.hairLength.slice(0, 30);
   if (first.eyes) d.eyes = first.eyes.slice(0, 20);
   if (first.blood) d.blood = first.blood.slice(0, 10);
@@ -383,11 +450,14 @@ export function normalizeDetails(raw, url) {
   if (first.careerPeriod) d.careerPeriod = first.careerPeriod.slice(0, 40);
   if (first.starSign) d.starSign = first.starSign.slice(0, 20);
   if (isJavDbUrl && first.tags) {
-    const cleanTags = first.tags.replace(/\bSuggest Tags\b/gi, '').split(/\s*[-–,/]\s*/).map((x) => x.trim()).filter((x) => x && x.length >= 2 && x.length <= 35);
+    const cleanTags = first.tags.replace(/\bSuggest Tags\b/gi, '').split(/\s+[-–]\s+|\s*[,/]\s*/).map((x) => x.trim()).filter((x) => x && x.length >= 2 && x.length <= 35);
     if (cleanTags.length) d.tags = [...new Set(cleanTags)].slice(0, 15);
   }
   if (raw.studios && raw.studios.length) d.studios = raw.studios.slice(0, 25);
-  if (raw.social && (raw.social.twitter || raw.social.instagram)) d.social = raw.social;
+  if (raw.social && Object.keys(raw.social).length) d.social = raw.social; // every social / official link found on the profile (twitter, instagram, facebook, tiktok, youtube, ...)
+  if (raw.rating > 0) { d.rating = raw.rating; if (raw.ratingVotes >= 0) d.ratingVotes = raw.ratingVotes; }
+  if (raw.favorites >= 0 && raw.jdb) d.favorites = raw.favorites;
+  if (raw.movieCount > 0) d.movieCount = raw.movieCount;
   const bio = String(first.bio || '').trim();
   if (bio.length >= 60 && !/coming soon/i.test(bio) && !/\bis a \d+ year old JAV Idol\b/i.test(bio)) d.bio = bio.slice(0, 600);
   if (raw.image && /^https?:\/\//i.test(raw.image)) d.image = raw.image.slice(0, 300);

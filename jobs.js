@@ -17,6 +17,42 @@ const NAMES_DELAY_MS = Number(process.env.NAMES_DELAY_MS || 4000); // list pages
 const COOLDOWN_MIN = [3, 10, 20, 30]; // pause for a host that blocks us (minutes), then try again
 const PERMANENT = new Set(['blocked_by_site', 'not_found', 'no_details_found', 'no_names_found', 'bad_url']);
 
+// ---------- "no photo" pictures (javdatabase shows the same grey "?" picture for idols without a photo) ----------
+// details.js gives every picture a short fingerprint (imageHash). A fingerprint shared by PLACEHOLDER_MIN different idols (default 3)
+// is learned as the "no photo" picture: the link is removed and hasPhoto:false is written. Learned fingerprints are kept in
+// placeholders.json (GitHub) so the next jobs know them from the first profile. You can also pin them: PLACEHOLDER_HASHES=abc123,def456
+const PH_MIN = Number(process.env.PLACEHOLDER_MIN || 3);
+const placeholderHashes = new Set((process.env.PLACEHOLDER_HASHES || '').split(/[,\s]+/).filter(Boolean));
+let phLoaded = false;
+async function loadPlaceholders() {
+  if (phLoaded) return;
+  phLoaded = true;
+  try { const t = await getText('placeholders.json'); if (t) for (const h of JSON.parse(t)) placeholderHashes.add(String(h)); } catch { /* ignore */ }
+}
+const stripPhoto = (d) => { delete d.image; d.hasPhoto = false; };
+function noteHash(job, url, d) {
+  if (!d || !d.imageHash) return;
+  let set = job.hashUrls.get(d.imageHash);
+  if (!set) job.hashUrls.set(d.imageHash, (set = new Set()));
+  set.add(url);
+}
+function photoCheck(job, rec) {
+  const d = rec.details;
+  if (d && d.image && /\/unknown\.[a-z0-9]+(\?|#|$)/i.test(d.image)) stripPhoto(d);
+  if (!d || !d.imageHash) return;
+  noteHash(job, rec.url, d);
+  if (!placeholderHashes.has(d.imageHash) && job.hashUrls.get(d.imageHash).size >= PH_MIN) {
+    placeholderHashes.add(d.imageHash);
+    put('placeholders.json', JSON.stringify([...placeholderHashes])).catch(() => {});
+    jlog(job, '"ছবি নেই" ছবিটি চেনা গেছে (' + d.imageHash + '), আগের রেকর্ডগুলোও ঠিক করা হলো', 'ok');
+    for (const r of job.records) if (r.ok && r.details && r.details.imageHash === d.imageHash) stripPhoto(r.details);
+    job.savedCount = 0; // saved again with the fix
+    job.lastSave = 0;
+  }
+  if (placeholderHashes.has(d.imageHash)) stripPhoto(d);
+  else if (d.image) d.hasPhoto = true;
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const jobs = new Map();
 
@@ -123,7 +159,7 @@ function makeJob(meta, records) {
     id: meta.id, type: meta.type, label: meta.label || meta.id, skipEnough: !!meta.skipEnough,
     createdAt: meta.createdAt || Date.now(), finishedAt: meta.finishedAt || 0,
     status: meta.status === 'done' || meta.status === 'stopped' ? meta.status : 'queued',
-    urls: meta.urls || [], records: [], index: new Map(), skipped: new Set(), attempts: new Map(),
+    urls: meta.urls || [], records: [], index: new Map(), hashUrls: new Map(), skipped: new Set(), attempts: new Map(),
     stop: false, savedCount: 0, lastSave: Date.now(), log: [],
   };
   let fixed = false;
@@ -249,7 +285,10 @@ async function runJob(job) {
   };
   const enough = (u) => { const h = have.get(keyOf(u)); return !!(h && h.h && h.m && h.b && h.c); };
   try {
-    if (job.type === 'details') for (const r of job.records) if (r.ok && r.details) noteHave(r.url, r.details);
+    if (job.type === 'details') {
+      await loadPlaceholders();
+      for (const r of job.records) if (r.ok && r.details) { noteHave(r.url, r.details); noteHash(job, r.url, r.details); }
+    }
     const opts = { assertUrl: deps.assertUrl, navTimeout: deps.navTimeout };
     const cool = new Map(); // host -> { until, level }
     const blocks = new Map(); // url -> times blocked
@@ -281,7 +320,9 @@ async function runJob(job) {
             addRecord(job, { url: u, ok: true, mode: r.mode, finalUrl: r.finalUrl, title: r.title, names: r.names });
             jlog(job, hostOf(u) + ' ✓ ' + r.names.length + ' নাম', 'ok');
           } else {
-            addRecord(job, { url: u, ok: true, mode: r.mode, finalUrl: r.finalUrl, details: r.details });
+            const rec = { url: u, ok: true, mode: r.mode, finalUrl: r.finalUrl, details: r.details };
+            photoCheck(job, rec);
+            addRecord(job, rec);
             noteHave(u, r.details);
             jlog(job, (r.details.name || keyOf(u)) + ' (' + hostOf(u).replace(/^www\./, '') + ') ✓ ' + r.details.fieldCount + ' তথ্য', 'ok');
           }
